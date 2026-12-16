@@ -1,22 +1,24 @@
 """Finds the game, switches features on, and puts the original files back.
 
 The game's own bundles are never edited. Changed files go into one new bundle, and the index is replaced by
-a copy that points at it. Restoring means putting the original index back and deleting our bundle.
+a copy that points at it. Steam and Epic keep these files in a Bundles2 folder: FolderGame. The standalone
+version keeps them inside Content.ggpk: PackedGame.
 """
 import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 
 from .bundles import Index, Problem, pack, unpack
 from .features import FEATURES
+from .ggpk import Ggpk
 
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "POE2MapReveal"
-OURS = ("POE2MapReveal/0", "POE2MapReveal/1")        # two names, so a new bundle never overwrites the one in use
-VERIFY = "In Steam, open Path of Exile 2 > Properties > Installed Files > Verify integrity of game files."
+OURS = "POE2MapReveal"                               # the name of every bundle of ours starts with this
 
 
 def sha(data):
@@ -42,63 +44,85 @@ def game_running():
     return "pathofexile" in out.lower()
 
 
-def find_games():
-    """Every Steam library that holds Path of Exile 2."""
-    roots = [Path(r"C:\Program Files (x86)\Steam")]
+def registry(path, name):
+    """A text value of the current user, or ""."""
     try:
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
-            roots.insert(0, Path(winreg.QueryValueEx(key, "SteamPath")[0]))
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+            return str(winreg.QueryValueEx(key, name)[0])
     except (ImportError, OSError):
-        pass
-    libraries = list(roots)
-    for root in roots:
+        return ""
+
+
+def find_games():
+    """Every Path of Exile 2 on this PC: from Steam, standalone and from Epic."""
+    programs = Path(os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)")
+    libraries = [Path(p) for p in (registry(r"Software\Valve\Steam", "SteamPath"), programs / "Steam") if p]
+    for root in list(libraries):
         try:
             text = (root / "steamapps" / "libraryfolders.vdf").read_text(encoding="utf-8", errors="replace")
             libraries += [Path(p.replace("\\\\", "\\")) for p in re.findall(r'"path"\s+"([^"]+)"', text)]
         except OSError:
             pass
-    games = [lib / "steamapps" / "common" / "Path of Exile 2" for lib in libraries]
-    return list(dict.fromkeys(g for g in games if (g / "Bundles2").is_dir()))
+    games = [library / "steamapps" / "common" / "Path of Exile 2" for library in libraries]
+
+    installed = registry(r"Software\GrindingGearGames\Path of Exile 2", "InstallLocation")
+    games += [Path(installed)] if installed else []
+    games += sorted((programs / "Grinding Gear Games").glob("Path of Exile 2*"))
+
+    epic = Path(os.environ.get("ProgramData") or r"C:\ProgramData") / "Epic/EpicGamesLauncher/Data/Manifests"
+    for manifest in sorted(epic.glob("*.item")):
+        try:
+            app = json.loads(manifest.read_text(encoding="utf-8"))
+            if "path of exile 2" in app["DisplayName"].lower():
+                games.append(Path(app["InstallLocation"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return list(dict.fromkeys(game for game in games if is_game(game)))
+
+
+def is_game(folder):
+    return (Path(folder) / "Bundles2").is_dir() or (Path(folder) / "Content.ggpk").is_file()
+
+
+def open_game(folder):
+    if not folder or not is_game(folder):
+        raise Problem("That isn't a Path of Exile 2 folder. Pick the one with Bundles2 or Content.ggpk inside.")
+    loose = (Path(folder) / "Bundles2" / "_.index.bin").exists() or not (Path(folder) / "Content.ggpk").exists()
+    return (FolderGame if loose else PackedGame)(folder)
 
 
 class Game:
-    def __init__(self, folder):
-        self.bundles = Path(folder) / "Bundles2"
-        self.index_file = self.bundles / "_.index.bin"
-        if self.bundles.is_dir() and not self.index_file.exists():
-            raise Problem("The game's index is missing. If Steam is updating or checking the game, wait until it's done. "
-                          "If not: " + VERIFY)
-        if not self.index_file.exists():
-            raise Problem("That isn't a Path of Exile 2 folder. Pick the one with Bundles2 inside.")
-        # One backup per game folder, so two installs never mix.
-        self.backup = DATA / "backup" / sha(str(Path(folder).resolve()).lower().encode())[:12]
+    """What both kinds have in common. Each kind adds:
 
-    def _load(self):
-        """(original index bytes, Index of the original, what is on now, names in the current index). Reads only."""
-        current = self.index_file.read_bytes()
-        index = Index(unpack(current))
-        if not any(name in index.names for name in OURS):
-            return current, index, [], index.names
+    _load()      reads the game: (Index of the original files, what is on now)
+    _file(name)  the content of an original file in Bundles2
+    _write()     puts our bundle and our index in place
+    _undo()      puts the original index back
+    """
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        # One backup per game folder, so two installs never mix.
+        self.backup = DATA / "backup" / sha(str(self.folder.resolve()).lower().encode())[:12]
+
+    def _state(self):
         try:
-            state = json.loads((self.backup / "state.json").read_text())
-            original = (self.backup / "_.index.bin").read_bytes()
+            return json.loads((self.backup / "state.json").read_text())
         except (OSError, ValueError):
-            raise Problem("The backup of your original files is missing. " + VERIFY)
-        if sha(current) not in state["patched"]:
-            raise Problem("Another tool changed the game after this one. Switch that tool off first. "
-                          "If that doesn't help: " + VERIFY)
-        if sha(original) != state["original"]:
-            raise Problem("The backup of your original files is damaged. " + VERIFY)
-        return original, Index(unpack(original)), list(state["patched"][sha(current)]), index.names
+            raise Problem("The backup of your original files is missing. " + self.repair)
+
+    def _changed_by_others(self):
+        return Problem("Another tool changed the game after this one. Switch that tool off first. "
+                       "If that doesn't help: " + self.repair)
 
     def status(self):
         """{"on": [feature ids], "problems": {feature id: why it can't be used}}"""
-        _, index, on, _ = self._load()
+        index, on = self._load()
         problems = {}
         for feature in FEATURES:
             try:
-                feature.build(lambda path: index.read(self.bundles, path))
+                feature.build(lambda path: index.read(self._file, path))
             except Problem as e:
                 problems[feature.id] = str(e)
             except (OSError, UnicodeError):
@@ -116,19 +140,19 @@ class Game:
         if not chosen:
             return self.restore(step)
         DATA.mkdir(parents=True, exist_ok=True)
-        if any(shutil.disk_usage(p).free < 1 << 30 for p in (self.bundles, DATA)):
+        if any(shutil.disk_usage(p).free < 1 << 30 for p in (self.folder, DATA)):
             raise Problem("There is less than 1 GB free on your disk. Make some room, then try again.")
 
         step(1, 5, "Reading the game's index")
-        original, index, on_before, in_use = self._load()
+        index, _ = self._load()
         step(2, 5, "Changing the files")
         on, files = [f.id for f in chosen], {}
         for feature in chosen:
             try:
-                files.update(feature.build(lambda path: index.read(self.bundles, path)))
+                files.update(feature.build(lambda path: index.read(self._file, path)))
             except Problem as e:
                 raise Problem(f"{feature.title}: {e}")
-        name = next(n for n in OURS if n not in in_use)
+        name = self._new_name()
         content, raw_index = index.redirect(files, name)
         bundle, new_index = pack(content), pack(raw_index)
 
@@ -138,9 +162,64 @@ class Game:
             _, number, offset, size = again.find(path)
             if again.names[number] != name or stored[offset:offset + size] != data:
                 raise Problem("The self-check failed, so nothing was changed.")
+        self._write(name, bundle, new_index, on, step)
+        return on
 
+    def restore(self, step=lambda number, total, text: None):
+        self._check_ready()
+        step(1, 2, "Reading the backup")
+        _, on = self._load()
+        step(2, 2, "Putting the original files back")
+        self._undo(on)
+        shutil.rmtree(self.backup, ignore_errors=True)
+        return []
+
+
+class FolderGame(Game):
+    """Steam and Epic. The backup is a copy of the original index."""
+
+    NAMES = (OURS + "/0", OURS + "/1")        # two names, so a new bundle never overwrites the one in use
+
+    def __init__(self, folder):
+        super().__init__(folder)
+        epic = (self.folder / ".egstore").is_dir()
+        self.repair = ("In the Epic Games Launcher, open your Library, click the three dots next to Path of Exile 2, then "
+                       "Manage > Verify." if epic else
+                       "In Steam, open Path of Exile 2 > Properties > Installed Files > Verify integrity of game files.")
+        self.bundles = self.folder / "Bundles2"
+        self.index_file = self.bundles / "_.index.bin"
+        if not self.index_file.exists():
+            raise Problem(f"The game's index is missing. If {'Epic' if epic else 'Steam'} is updating or checking the game, "
+                          "wait until it's done. If not: " + self.repair)
+
+    def _file(self, name):
+        return (self.bundles / name).read_bytes()
+
+    def _load(self):
+        current = self.index_file.read_bytes()
+        index = Index(unpack(current))
+        self._in_use, self._on = index.names, []
+        if not any(name in index.names for name in self.NAMES):
+            self._original = current
+            return index, []
+        state = self._state()
+        try:
+            self._original = (self.backup / "_.index.bin").read_bytes()
+        except OSError:
+            raise Problem("The backup of your original files is missing. " + self.repair)
+        if sha(current) not in state["patched"]:
+            raise self._changed_by_others()
+        if sha(self._original) != state["original"]:
+            raise Problem("The backup of your original files is damaged. " + self.repair)
+        self._on = list(state["patched"][sha(current)])
+        return Index(unpack(self._original)), self._on
+
+    def _new_name(self):
+        return next(name for name in self.NAMES if name not in self._in_use)
+
+    def _write(self, name, bundle, new_index, on, step):
         step(4, 5, "Saving a backup")
-        saved = self.backup / "_.index.bin"
+        original, saved = self._original, self.backup / "_.index.bin"
         if not saved.exists() or sha(saved.read_bytes()) != sha(original):
             write(saved, original)
             if sha(saved.read_bytes()) != sha(original):
@@ -150,29 +229,97 @@ class Game:
         # The state knows both the index in place and the next one, so a power cut at any point leaves
         # something we can still recognise and restore.
         patched = {sha(new_index): on}
-        if on_before:
-            patched[sha(self.index_file.read_bytes())] = on_before
+        if self._on:
+            patched[sha(self.index_file.read_bytes())] = self._on
         write(self.bundles / f"{name}.bundle.bin", bundle)
         write(self.backup / "state.json", json.dumps({"original": sha(original), "patched": patched}).encode())
         write(self.index_file, new_index)
         self._remove_bundles(keep=name)
-        return on
 
-    def restore(self, step=lambda number, total, text: None):
-        self._check_ready()
-        step(1, 2, "Reading the backup")
-        original, _, on, _ = self._load()
-        step(2, 2, "Putting the original files back")
+    def _undo(self, on):
         if on:
-            write(self.index_file, original)
+            write(self.index_file, self._original)
         self._remove_bundles()
-        shutil.rmtree(self.backup, ignore_errors=True)
-        return []
 
     def _remove_bundles(self, keep=None):
-        for name in OURS:
+        for name in self.NAMES:
             if name != keep:
                 (self.bundles / f"{name}.bundle.bin").unlink(missing_ok=True)
-        folder = self.bundles / "POE2MapReveal"
+        folder = self.bundles / OURS
         if folder.is_dir() and not any(folder.iterdir()):
             folder.rmdir()
+
+
+class PackedGame(Game):
+    """Standalone. Our files go at the end of Content.ggpk, together with a new copy of the Bundles2 folder that
+    lists them. Nothing of the original is overwritten except one number: where Bundles2 is. Restoring puts that
+    number back and cuts our part off, which gives exactly the original file."""
+
+    repair = "Run PackCheck.exe in the game folder, then start the game."
+
+    def __init__(self, folder):
+        super().__init__(folder)
+        self.archive = self.folder / "Content.ggpk"
+
+    def _bundles(self, pack_file):
+        """(position of the Bundles2 folder, where in the archive that number is written)"""
+        found = pack_file.find(pack_file.root, "Bundles2")
+        if not found:
+            raise Problem("This Content.ggpk has no Bundles2 folder, so it can't be used.")
+        return found
+
+    def _index(self, pack_file, position):
+        try:
+            return Index(unpack(pack_file.load(pack_file.folder(position), "_.index.bin")))
+        except FileNotFoundError:
+            raise Problem("The game's index is missing. Start the game so that it can finish updating, close it, "
+                          "then try again. If that doesn't help: " + self.repair)
+
+    def _file(self, name):
+        with Ggpk(self.archive) as pack_file:
+            return pack_file.load(pack_file.folder(self._original), name)
+
+    def _load(self):
+        with Ggpk(self.archive) as pack_file:
+            here, _ = self._bundles(pack_file)
+            index = self._index(pack_file, here)
+            self._original, self._end = here, None
+            if not any(name.startswith(OURS) for name in index.names):
+                return index, []                                        # never changed, or a game update replaced our part
+            state = self._state()
+            size = state["end"] - state["start"]
+            if here != state["ours"] or sha(pack_file.read(state["start"], size)) != state["added"]:
+                raise self._changed_by_others()
+            self._original, self._end = state["original"], state["end"]
+            return self._index(pack_file, self._original), list(state["on"])
+
+    def _new_name(self):
+        return OURS + "_0"
+
+    def _write(self, name, bundle, new_index, on, step):
+        self._undo(on=self._end)                                        # back to the original first, so parts never pile up
+        with Ggpk(self.archive, change=True) as pack_file:
+            here, slot = self._bundles(pack_file)
+            start = pack_file.size()
+            added, ours = pack_file.overlay(pack_file.folder(here), {"_.index.bin": new_index, f"{name}.bundle.bin": bundle})
+            write(self.backup / "state.json", json.dumps(
+                {"original": here, "ours": ours, "start": start, "end": start + len(added), "added": sha(added), "on": on}).encode())
+
+            step(4, 5, "Adding the new files")
+            try:
+                pack_file.write(start, added)
+                if sha(pack_file.read(start, len(added))) != sha(added):
+                    raise Problem("The new files didn't save correctly, so nothing was changed.")
+            except (OSError, Problem):
+                pack_file.cut(start)
+                raise
+            step(5, 5, "Switching them on")
+            pack_file.write(slot, struct.pack("<q", ours))              # until this number changes, the game is the original
+
+    def _undo(self, on):
+        if not on:
+            return
+        with Ggpk(self.archive, change=True) as pack_file:
+            pack_file.write(self._bundles(pack_file)[1], struct.pack("<q", self._original))
+            if pack_file.size() == self._end:                           # if something was added after our part, leave it all
+                pack_file.cut(self._state()["start"])

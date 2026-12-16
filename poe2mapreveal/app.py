@@ -27,7 +27,7 @@ class Api:
         except (OSError, ValueError):
             self._settings = {}
         self._folder = self._settings.get("folder") or ""
-        if not self._folder or not (Path(self._folder) / "Bundles2").is_dir():
+        if not self._folder or not game.is_game(self._folder):
             self._folder = str(next(iter(game.find_games()), ""))
 
     # ---- called from the page
@@ -46,20 +46,20 @@ class Api:
             return self.check()
 
         def use():
-            game.Game(picked[0])                  # raises Problem when it isn't the game's folder
+            game.open_game(picked[0])             # raises Problem when it isn't the game's folder
             self._folder = str(Path(picked[0]))
             self._save(folder=self._folder)
         return self._run(use)
 
     def apply(self, wanted):
         def go():
-            on = game.Game(self._folder).apply(list(wanted), self._step)
+            on = game.open_game(self._folder).apply(list(wanted), self._step)
             self._save(folder=self._folder, choices=on, applied=bool(on))
         return self._run(go)
 
     def restore(self):
         def go():
-            game.Game(self._folder).restore(self._step)
+            game.open_game(self._folder).restore(self._step)
             self._save(applied=False)
         return self._run(go)
 
@@ -73,7 +73,8 @@ class Api:
             except Problem as e:
                 answer["error"] = str(e)
             except PermissionError:
-                answer["error"] = "Windows didn't allow changing the game folder. Close the game and Steam, then try again."
+                answer["error"] = ("Windows didn't allow changing the game folder. Close the game and its launcher, "
+                                   "then try again. If that doesn't help, run this app as administrator.")
             except Exception as e:
                 answer["error"] = f"Something unexpected went wrong: {e!r}"
             answer["folder"] = self._folder
@@ -85,11 +86,11 @@ class Api:
         if not self._folder:
             return {"on": [], "problems": {}}
         try:
-            return game.Game(self._folder).status()
+            return game.open_game(self._folder).status()
         except Problem as e:
             return {"on": [], "problems": {}, "error": str(e)}
         except Exception as e:
-            return {"on": [], "problems": {}, "error": f"The game's index can't be read: {e!r}"}
+            return {"on": [], "problems": {}, "error": f"The game's files can't be read: {e!r}"}
 
     def _save(self, **changes):
         self._settings.update(changes)

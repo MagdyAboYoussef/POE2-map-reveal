@@ -1,7 +1,9 @@
-"""Runs the whole tool on a tiny made-up game. No real game files are needed or used.
+"""Runs the whole tool on a tiny made-up game, once as a folder (Steam, Epic) and once as Content.ggpk (standalone).
+No real game files are needed or used.
 
   python -m unittest discover tests
 """
+import hashlib
 import json
 import struct
 import sys
@@ -14,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from poe2mapreveal import game as g
 from poe2mapreveal.bundles import Index, Problem, pack, path_hash, unpack
 from poe2mapreveal.features import FEATURES, MOVED, OTHER_TOOL
+from poe2mapreveal.ggpk import Ggpk, name_hash
 
 PATHS = {f.id: list(f.files) for f in FEATURES}
 SHADER, ATLAS, ZOOM = PATHS["map"][0], PATHS["atlas"][0], PATHS["zoom"][0]
@@ -30,8 +33,12 @@ FILES = {                                         # only the lines the tool look
 }
 
 
-def make_game(folder, files):
-    """Two bundles and an index, in the game's own format."""
+class PowerCut(BaseException):
+    """Not an Exception, so nothing in the tool gets the chance to clean up."""
+
+
+def bundles2(files):
+    """{name in Bundles2: content}: two bundles and an index, in the game's own format."""
     records, names, bundles = [], ["Tiny.A", "Folders/b"], [b"", b""]
     for i, (path, data) in enumerate(files.items()):
         n = i % 2
@@ -40,33 +47,68 @@ def make_game(folder, files):
     raw = struct.pack("<I", len(names))
     for name, content in zip(names, bundles):
         raw += struct.pack("<I", len(name)) + name.encode() + struct.pack("<I", len(content))
-        out = folder / "Bundles2" / f"{name}.bundle.bin"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(pack(content))
     raw += struct.pack("<I", len(records)) + b"".join(records) + b"the folder list, which must stay as it is"
-    (folder / "Bundles2" / "_.index.bin").write_bytes(pack(raw))
+    return {"_.index.bin": pack(raw), **{f"{n}.bundle.bin": pack(b) for n, b in zip(names, bundles)}}
 
 
-class ToolTest(unittest.TestCase):
+def ggpk(files, version=4):
+    """A whole Content.ggpk: the header, a FREE record, then every file and folder, children first."""
+    out, code, width = bytearray(28), "utf-32-le" if version == 4 else "utf-16-le", 4 if version == 4 else 2
+    out += struct.pack("<I4sq", 40, b"FREE", 0) + bytes(24)
+
+    def record(tag, name, digest, body, *count):
+        at, text = len(out), (name + "\0").encode(code)
+        fields = struct.pack(f"<I{len(count)}I", len(text) // width, *count) + digest + text
+        out.extend(struct.pack("<I4s", 8 + len(fields) + len(body), tag) + fields + body)
+        return at
+
+    def folder(name, content):
+        entries = [(name_hash(n), folder(n, c) if isinstance(c, dict) else record(b"FILE", n, hashlib.sha256(c).digest(), c))
+                   for n, c in content.items()]
+        return record(b"PDIR", name, hashlib.sha256(name.encode()).digest(),
+                      b"".join(struct.pack("<Iq", *e) for e in sorted(entries)), len(entries))
+    tree = {"Bundles2": {}, "Art": {"a.txt": b"art"}, "Media": {}}
+    for path, data in files.items():
+        *parents, name = path.split("/")
+        here = tree["Bundles2"]
+        for part in parents:
+            here = here.setdefault(part, {})
+        here[name] = data
+    root = folder("", tree)
+    struct.pack_into("<I4sIqq", out, 0, 28, b"GGPK", version, root, 28)
+    return bytes(out)
+
+
+class Common:
+    """The tests that both kinds of install must pass."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.folder = self.root / "game"
+        self.folder.mkdir()
         for target, value in (("DATA", self.root / "data"), ("game_running", lambda: False)):
             patch = mock.patch.object(g, target, value)
             patch.start()
             self.addCleanup(patch.stop)
-        make_game(self.folder, FILES)
-        self.index_file = self.folder / "Bundles2" / "_.index.bin"
+        self.make_game(FILES)
         self.original = self.snapshot()
-        self.game = g.Game(self.folder)
+        self.game = g.open_game(self.folder)
 
     def snapshot(self):
         return {p.relative_to(self.folder).as_posix(): p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}
 
     def read(self, path, encoding="utf-16"):
-        return Index(unpack(self.index_file.read_bytes())).read(self.folder / "Bundles2", path).decode(encoding)
+        """A game file, the way the game would see it now."""
+        return Index(unpack(self.load("_.index.bin"))).read(self.load, path).decode(encoding)
+
+    def assertPlayable(self, on):
+        """Every file can be read, and the changes are exactly those of the options that are on."""
+        changed = {path for feature in FEATURES if feature.id in on for path in feature.files}
+        for path, data in FILES.items():
+            now = Index(unpack(self.load("_.index.bin"))).read(self.load, path)
+            (self.assertNotEqual if path in changed else self.assertEqual)(now, data, path)
 
     def test_all_features_on_and_off(self):
         self.assertEqual(self.game.status(), {"on": [], "problems": {}})
@@ -79,23 +121,102 @@ class ToolTest(unittest.TestCase):
         self.assertNotIn("RenderPasses", self.read(FOG))
         self.assertNotIn("ParticleEffects", self.read(ASH))
         self.assertEqual(self.read("data/untouched.txt", "ascii"), "hello")
-        self.assertEqual(self.game.status()["on"], ALL)
-        now = self.snapshot()
-        for path, data in self.original.items():   # the game's own bundles are never edited
-            if not path.endswith("_.index.bin"):
-                self.assertEqual(now[path], data)
+        self.assertPlayable(ALL)
+        self.assertEqual(self.game.status(), {"on": ALL, "problems": {}})
         self.game.restore()
         self.assertEqual(self.snapshot(), self.original)
         self.assertFalse(self.game.backup.exists())
 
     def test_changing_a_choice_starts_from_the_original(self):
+        self.game.apply(["zoom"])
+        size = sum(map(len, self.snapshot().values()))
         self.game.apply(ALL)
         self.game.apply(["zoom"])
         self.assertEqual(self.read(ZOOM).count("CreateCameraZoomNode"), 1)
-        self.assertIn("RenderPasses", self.read(FOG))
-        self.assertEqual(len(list((self.folder / "Bundles2" / "POE2MapReveal").iterdir())), 1)
+        self.assertPlayable(["zoom"])
+        self.assertEqual(sum(map(len, self.snapshot().values())), size)       # nothing piles up
         self.game.apply([])                        # nothing chosen = everything off
         self.assertEqual(self.snapshot(), self.original)
+
+    def test_game_update_after_applying(self):
+        self.game.apply(ALL)
+        newer = {**FILES, "data/new.txt": b"new in this update"}
+        self.update(newer)
+        self.assertEqual(self.game.status(), {"on": [], "problems": {}})
+        before = self.snapshot()
+        self.game.apply(["map"])
+        self.assertEqual(self.game.status()["on"], ["map"])
+        self.assertEqual(self.read("data/new.txt", "ascii"), "new in this update")
+        self.game.restore()
+        after = self.snapshot()
+        self.assertEqual({k: after.get(k) for k in after}, {k: before.get(k) for k in after})
+
+    def test_update_that_changes_a_file_only_stops_that_feature(self):
+        self.make_game({**FILES, ZOOM: "Positioned { team = 2 }".encode("utf-16")})
+        self.assertEqual(self.game.status()["problems"], {"zoom": MOVED})
+        before = self.snapshot()
+        with self.assertRaisesRegex(Problem, "Zoom out"):
+            self.game.apply(ALL)
+        self.assertEqual(self.snapshot(), before)
+        self.game.apply(["map"])
+
+    def test_missing_file(self):
+        self.make_game({k: v for k, v in FILES.items() if k != ATLAS})
+        self.assertIn("atlas", self.game.status()["problems"])
+
+    def test_changes_from_another_tool(self):
+        other = {}
+        for feature in FEATURES:
+            other.update(feature.build(FILES.__getitem__))
+        self.make_game({**FILES, **other})
+        self.assertEqual(self.game.status()["problems"], {f.id: OTHER_TOOL for f in FEATURES})
+
+    def test_another_tool_changed_the_index_after_us(self):
+        self.game.apply(ALL)
+        self.touch_index()
+        before = self.snapshot()
+        for action in (self.game.status, self.game.restore, lambda: self.game.apply(["map"])):
+            with self.assertRaisesRegex(Problem, "Another tool"):
+                action()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_missing_backup(self):
+        self.game.apply(ALL)
+        (self.game.backup / "state.json").unlink()
+        self.assertRaisesRegex(Problem, "missing", self.game.restore)
+
+    def test_game_running(self):
+        with mock.patch.object(g, "game_running", lambda: True):
+            self.assertRaisesRegex(Problem, "running", self.game.apply, ALL)
+            self.assertRaisesRegex(Problem, "running", self.game.restore)
+        self.assertEqual(self.snapshot(), self.original)
+
+
+class FolderTest(Common, unittest.TestCase):
+    """Steam and Epic."""
+
+    def make_game(self, files):
+        for name, data in bundles2(files).items():
+            path = self.folder / "Bundles2" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        self.index_file = self.folder / "Bundles2" / "_.index.bin"
+
+    update = make_game
+
+    def load(self, name):
+        return (self.folder / "Bundles2" / name).read_bytes()
+
+    def touch_index(self):
+        self.index_file.write_bytes(self.index_file.read_bytes() + b"x")
+
+    def test_the_games_own_bundles_are_never_edited(self):
+        self.game.apply(ALL)
+        now = self.snapshot()
+        for path, data in self.original.items():
+            if not path.endswith("_.index.bin"):
+                self.assertEqual(now[path], data)
+        self.assertEqual(len(list((self.folder / "Bundles2" / "POE2MapReveal").iterdir())), 1)
 
     def test_state_from_version_1_0(self):
         """Version 1.0 had sliders and saved a value with each option."""
@@ -121,55 +242,18 @@ class ToolTest(unittest.TestCase):
                     nonlocal count
                     count += 1
                     if count == cut:
-                        raise OSError("power cut")
+                        raise PowerCut
                     real(path, data)
                 with mock.patch.object(g, "write", write):
                     try:
                         self.game.apply(ALL)
-                    except OSError:
+                    except PowerCut:
                         pass
-                self.game.status()
+                self.assertPlayable(self.game.status()["on"])
                 self.game.restore()
                 self.assertEqual(self.snapshot(), self.original, (first, cut))
 
-    def test_game_update_after_applying(self):
-        self.game.apply(ALL)
-        self.index_file.write_bytes(self.original["Bundles2/_.index.bin"])   # what a Steam update does
-        self.assertEqual(self.game.status()["on"], [])
-        self.game.apply(["map"])
-        self.game.restore()
-        self.assertEqual(self.snapshot(), self.original)
-
-    def test_update_that_changes_a_file_only_stops_that_feature(self):
-        make_game(self.folder, {**FILES, ZOOM: "Positioned { team = 2 }".encode("utf-16")})
-        self.assertEqual(self.game.status()["problems"], {"zoom": MOVED})
-        before = self.snapshot()
-        with self.assertRaisesRegex(Problem, "Zoom out"):
-            self.game.apply(ALL)
-        self.assertEqual(self.snapshot(), before)
-        self.game.apply(["map"])
-
-    def test_missing_file(self):
-        make_game(self.folder, {k: v for k, v in FILES.items() if k != ATLAS})
-        self.assertIn("atlas", self.game.status()["problems"])
-
-    def test_changes_from_another_tool(self):
-        other = {}
-        for feature in FEATURES:
-            other.update(feature.build(FILES.__getitem__))
-        make_game(self.folder, {**FILES, **other})
-        self.assertEqual(self.game.status()["problems"], {f.id: OTHER_TOOL for f in FEATURES})
-
-    def test_another_tool_changed_the_index_after_us(self):
-        self.game.apply(ALL)
-        self.index_file.write_bytes(self.index_file.read_bytes() + b"x")
-        before = self.snapshot()
-        for action in (self.game.status, self.game.restore, lambda: self.game.apply(["map"])):
-            with self.assertRaisesRegex(Problem, "Another tool"):
-                action()
-        self.assertEqual(self.snapshot(), before)
-
-    def test_missing_or_damaged_backup(self):
+    def test_damaged_backup(self):
         self.game.apply(ALL)
         saved = self.game.backup / "_.index.bin"
         saved.write_bytes(b"damaged")
@@ -177,19 +261,179 @@ class ToolTest(unittest.TestCase):
         saved.unlink()
         self.assertRaisesRegex(Problem, "missing", self.game.restore)
 
-    def test_game_running(self):
-        with mock.patch.object(g, "game_running", lambda: True):
-            self.assertRaisesRegex(Problem, "running", self.game.apply, ALL)
-            self.assertRaisesRegex(Problem, "running", self.game.restore)
-        self.assertEqual(self.snapshot(), self.original)
-
-    def test_steam_is_updating(self):
+    def test_launcher_is_updating(self):
         """Steam removes the index while it checks or updates the game."""
         self.index_file.unlink()
-        self.assertRaisesRegex(Problem, "Steam is updating", g.Game, self.folder)
+        self.assertRaisesRegex(Problem, "Steam is updating", g.open_game, self.folder)
+        (self.folder / ".egstore").mkdir()
+        self.assertRaisesRegex(Problem, "Epic is updating", g.open_game, self.folder)
+
+
+class PackedTest(Common, unittest.TestCase):
+    """Standalone, where everything is inside Content.ggpk."""
+
+    version = 4
+
+    def make_game(self, files):
+        self.archive = self.folder / "Content.ggpk"
+        self.archive.write_bytes(ggpk(bundles2(files), self.version))
+
+    def update(self, files):
+        """The way the game updates itself: new records go to the end, and the folders above them get new positions."""
+        with Ggpk(self.archive, change=True) as a:
+            here, slot = a.find(a.root, "Bundles2")
+            added, position = a.overlay(a.folder(here), {"_.index.bin": bundles2(files)["_.index.bin"],
+                                                         "Tiny.A.bundle.bin": bundles2(files)["Tiny.A.bundle.bin"]})
+            a.write(a.size(), added)
+            a.write(slot, struct.pack("<q", position))
+
+    def load(self, name):
+        with Ggpk(self.archive) as a:
+            return a.load(a.folder(a.find(a.root, "Bundles2")[0]), name)
+
+    def touch_index(self):
+        with Ggpk(self.archive, change=True) as a:
+            here, slot = a.find(a.root, "Bundles2")
+            added, position = a.overlay(a.folder(here), {"_.index.bin": self.load("_.index.bin") + b"x"})
+            a.write(a.size(), added)
+            a.write(slot, struct.pack("<q", position))
+
+    def test_only_one_number_of_the_original_changes(self):
+        self.game.apply(ALL)
+        before, after = self.original["Content.ggpk"], self.archive.read_bytes()
+        different = [i for i in range(len(before)) if before[i] != after[i]]
+        self.assertTrue(different)
+        self.assertLess(different[-1] - different[0], 8)
+        with Ggpk(self.archive) as a:                         # what the game compares with its server stays the same
+            old = a.folder(json.loads((self.game.backup / "state.json").read_text())["original"])
+            new = a.folder(a.find(a.root, "Bundles2")[0])
+        self.assertEqual((new.name, new.digest), (old.name, old.digest))
+        self.assertEqual([h for h, _ in new.entries], sorted({h for h, _ in old.entries} | {name_hash("POE2MapReveal_0.bundle.bin")}))
+
+    def test_power_cut_at_every_write(self):
+        """Also in the middle of a write. The game must stay playable, and everything can be switched off again."""
+        real_write, real_cut, cuts = Ggpk.write, Ggpk.cut, 0
+        for first in ([], ["zoom"]):
+            for half in (False, True):
+                for stop in range(1, 9):
+                    self.archive.write_bytes(self.original["Content.ggpk"])
+                    g.shutil.rmtree(self.game.backup, ignore_errors=True)
+                    if first:
+                        self.game.apply(first)
+                    count = 0
+
+                    def due():
+                        nonlocal count
+                        count += 1
+                        return count == stop
+
+                    def write(archive, position, data):
+                        if due():
+                            if half and len(data) > 8:
+                                real_write(archive, position, data[:len(data) // 2])
+                            raise PowerCut
+                        real_write(archive, position, data)
+
+                    def cut(archive, size):
+                        if due():
+                            raise PowerCut
+                        real_cut(archive, size)
+
+                    def save(path, data, real=g.write):
+                        if due():
+                            raise PowerCut
+                        real(path, data)
+                    with mock.patch.object(Ggpk, "write", write), mock.patch.object(Ggpk, "cut", cut), mock.patch.object(g, "write", save):
+                        try:
+                            self.game.apply(ALL)
+                        except PowerCut:
+                            cuts += 1
+                    self.assertPlayable(self.game.status()["on"])
+                    self.game.apply(["map"])
+                    self.assertPlayable(["map"])
+                    self.game.restore()
+                    self.assertPlayable([])
+                    was, now = self.original["Content.ggpk"], self.archive.read_bytes()
+                    self.assertEqual(now[:len(was)], was, (first, half, stop))
+        self.assertEqual(cuts, 2 * (3 + 5))                   # new: save, add, switch. Change: switch back and cut first
+
+    def test_full_disk(self):
+        real = Ggpk.write
+
+        def write(archive, position, data):
+            real(archive, position, data[:100])
+            if len(data) > 100:
+                raise OSError("No space left on device")
+        with mock.patch.object(Ggpk, "write", write):
+            self.assertRaises(OSError, self.game.apply, ALL)
+        self.assertEqual(self.snapshot(), self.original)
+
+    def test_something_was_added_after_our_part(self):
+        """Then it isn't ours to cut off. The original files are still put back."""
+        self.game.apply(ALL)
+        with open(self.archive, "ab") as f:
+            f.write(struct.pack("<I4s", 16, b"FREE") + bytes(8))
+        self.assertEqual(self.game.status()["on"], ALL)
+        self.game.restore()
+        self.assertPlayable([])
+        self.assertEqual(self.game.status()["on"], [])
+
+    def test_unfinished_update(self):
+        files = bundles2(FILES)
+        del files["_.index.bin"]
+        self.archive.write_bytes(ggpk(files))
+        self.assertRaisesRegex(Problem, "finish updating", self.game.status)
+        self.archive.write_bytes(self.original["Content.ggpk"][:-30])
+        self.assertRaisesRegex(Problem, "damaged", self.game.status)
+        self.archive.write_bytes(b"something else entirely, but long enough")
+        self.assertRaisesRegex(Problem, "format", self.game.status)
+
+    def test_in_use(self):
+        with mock.patch("builtins.open", side_effect=PermissionError):
+            self.assertRaisesRegex(Problem, "Close the game", Ggpk, self.archive)
+
+
+class OlderPackedTest(PackedTest):
+    """Archives up to version 3 write names in UTF-16."""
+
+    version = 3
+
+
+class FindTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def install(self, path, packed=False):
+        folder = self.root / path
+        (folder if packed else folder / "Bundles2").mkdir(parents=True)
+        if packed:
+            (folder / "Content.ggpk").write_bytes(ggpk(bundles2(FILES)))
+        return folder
+
+    def test_every_kind_of_install(self):
+        steam = self.install("library/steamapps/common/Path of Exile 2")
+        custom = self.install("my games/poe2", packed=True)
+        usual = self.install("programs/Grinding Gear Games/Path of Exile 2 - poe2_production", packed=True)
+        epic = self.install("epic/PathOfExile2")
+        (self.root / "programs/Grinding Gear Games/Path of Exile").mkdir()                 # the first game, never ours
+        (self.root / "steam/steamapps").mkdir(parents=True)
+        (self.root / "steam/steamapps/libraryfolders.vdf").write_text('"path"  "%s"' % str(self.root / "library").replace("\\", "\\\\"))
+        manifests = self.root / "data/Epic/EpicGamesLauncher/Data/Manifests"
+        manifests.mkdir(parents=True)
+        for i, (name, where) in enumerate((("Path of Exile 2", epic), ("Path of Exile", steam), ("Path of Exile 2", self.root / "gone"))):
+            (manifests / f"{i}.item").write_text(json.dumps({"DisplayName": name, "InstallLocation": str(where)}))
+        (manifests / "broken.item").write_text("{")
+        values = {"SteamPath": str(self.root / "steam"), "InstallLocation": str(custom) + "\\"}
+        with mock.patch.object(g, "registry", lambda path, name: values[name]), \
+                mock.patch.dict(g.os.environ, {"ProgramFiles(x86)": str(self.root / "programs"), "ProgramData": str(self.root / "data")}):
+            self.assertEqual(g.find_games(), [steam, custom, usual, epic])
+        self.assertIsInstance(g.open_game(custom), g.PackedGame)
 
     def test_wrong_folder(self):
-        self.assertRaisesRegex(Problem, "Bundles2", g.Game, self.root)
+        for folder in (self.root, self.root / "nothing", ""):
+            self.assertRaisesRegex(Problem, "Bundles2 or Content.ggpk", g.open_game, folder)
 
 
 if __name__ == "__main__":

@@ -90,7 +90,7 @@ async function change(task, done) {
 
 async function look(task) {
   const answer = await work(task), problem = answer.error || status.error;
-  notice = problem ? [problem, "bad"] : !folder ? ["Choose the folder that has Bundles2 inside.", ""]
+  notice = problem ? [problem, "bad"] : !folder ? ["Choose the folder where the game is installed.", ""]
     : answer.updated ? ["A game update switched your options off. Apply them again.", ""] : null;
   refresh();
 }
@@ -98,7 +98,7 @@ async function look(task) {
 $("apply").onclick = () => change(() => api.apply(wanted()), wanted().length ? "Done. Start the game to see it." : "Your game files are the originals again.");
 $("restore").onclick = () => change(() => api.restore(), "Your game files are the originals again.");
 $("browse").onclick = () => look(() => api.browse());
-window.onfocus = () => { if (!busy && status.error) look(() => api.check()); };     // for example after Steam has finished
+window.onfocus = () => { if (!busy && status.error) look(() => api.check()); };     // for example after an update has finished
 
 async function start() {
   const first = await api.start();

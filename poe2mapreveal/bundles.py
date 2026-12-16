@@ -69,12 +69,13 @@ class Index:
             at = self.raw.find(key, at + 1, self.files_end)
         return None if at < 0 else (at, *struct.unpack_from("<III", self.raw, at + 8))
 
-    def read(self, folder, path):
+    def read(self, load, path):
+        """load: gives the content of a file in Bundles2."""
         found = self.find(path)
         if not found:
             raise Problem("A game update moved this file, so this option needs an update.")
         _, bundle, offset, size = found
-        return unpack((folder / f"{self.names[bundle]}.bundle.bin").read_bytes())[offset:offset + size]
+        return unpack(load(f"{self.names[bundle]}.bundle.bin"))[offset:offset + size]
 
     def redirect(self, files, bundle_name):
         """Point the given files at one new bundle. Returns (bundle content, new index), both unpacked."""
