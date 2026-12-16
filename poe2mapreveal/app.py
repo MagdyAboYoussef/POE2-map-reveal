@@ -1,0 +1,143 @@
+"""The window. The page in ui/ shows the options, and this class does what its buttons ask for."""
+import ctypes
+import json
+import os
+import sys
+import threading
+from pathlib import Path
+
+import webview
+
+from . import game
+from .bundles import Problem
+from .features import FEATURES
+
+UI = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "poe2mapreveal" / "ui" / "index.html"
+SETTINGS = game.DATA / "settings.json"
+TITLE = "POE2 Map Reveal"
+
+
+class Api:
+    """Every public method can be called from the page. They all answer with plain data."""
+
+    def __init__(self):
+        self._lock, self._window = threading.Lock(), None
+        try:
+            self._settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._settings = {}
+        self._folder = self._settings.get("folder") or ""
+        if not self._folder or not (Path(self._folder) / "Bundles2").is_dir():
+            self._folder = str(next(iter(game.find_games()), ""))
+
+    # ---- called from the page
+    def start(self):
+        saved = self._settings.get("choices")
+        return {"folder": self._folder,
+                "chosen": [f.id for f in FEATURES if saved is None or f.id in saved],
+                "features": [{"id": f.id, "title": f.title, "description": f.description} for f in FEATURES]}
+
+    def check(self):
+        return self._run(lambda: None)
+
+    def browse(self):
+        picked = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=self._folder)
+        if not picked:
+            return self.check()
+
+        def use():
+            game.Game(picked[0])                  # raises Problem when it isn't the game's folder
+            self._folder = str(Path(picked[0]))
+            self._save(folder=self._folder)
+        return self._run(use)
+
+    def apply(self, wanted):
+        def go():
+            on = game.Game(self._folder).apply(list(wanted), self._step)
+            self._save(folder=self._folder, choices=on, applied=bool(on))
+        return self._run(go)
+
+    def restore(self):
+        def go():
+            game.Game(self._folder).restore(self._step)
+            self._save(applied=False)
+        return self._run(go)
+
+    # ---- helpers
+    def _run(self, action):
+        """Do one thing at a time, then tell the page how the game looks now."""
+        with self._lock:
+            answer = {"folder": self._folder}
+            try:
+                action()
+            except Problem as e:
+                answer["error"] = str(e)
+            except PermissionError:
+                answer["error"] = "Windows didn't allow changing the game folder. Close the game and Steam, then try again."
+            except Exception as e:
+                answer["error"] = f"Something unexpected went wrong: {e!r}"
+            answer["folder"] = self._folder
+            answer["status"] = self._status()
+            answer["updated"] = bool(self._settings.get("applied")) and not answer["status"]["on"] and "error" not in answer["status"]
+            return answer
+
+    def _status(self):
+        if not self._folder:
+            return {"on": [], "problems": {}}
+        try:
+            return game.Game(self._folder).status()
+        except Problem as e:
+            return {"on": [], "problems": {}, "error": str(e)}
+        except Exception as e:
+            return {"on": [], "problems": {}, "error": f"The game's index can't be read: {e!r}"}
+
+    def _save(self, **changes):
+        self._settings.update(changes)
+        game.write(SETTINGS, json.dumps(self._settings).encode("utf-8"))
+
+    def _step(self, number, total, text):
+        self._window.evaluate_js(f"onStep({number}, {total}, {json.dumps(text)})")
+
+
+def colour_title_bar(window):
+    """Give the Windows title bar the same colour as the app. Older Windows versions ignore this."""
+    try:
+        handle = window.native.Handle.ToInt64()
+        for attribute, value in ((20, 1), (35, 0x201A0F)):          # dark mode, then the bar colour as 0xBBGGRR
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(handle), attribute,
+                                                       ctypes.byref(ctypes.c_int(value)), 4)
+    except Exception:
+        pass
+
+
+def has_webview2():
+    import winreg
+    key = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for root, path in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node" + "\\" + key),
+                       (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\" + key), (winreg.HKEY_CURRENT_USER, "Software\\" + key)):
+        try:
+            with winreg.OpenKey(root, path) as k:
+                if winreg.QueryValueEx(k, "pv")[0] not in ("", "0.0.0.0"):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def main():
+    if not has_webview2():
+        ctypes.windll.user32.MessageBoxW(None, "This app needs Microsoft Edge WebView2, which is missing on this PC.\n\n"
+                                         "Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and start the app again.", TITLE, 0x30)
+        return
+    # WebView2 contacts Microsoft when it starts. Without name lookups it stays offline, like the rest of the app.
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = '--host-resolver-rules="MAP * ~NOTFOUND"'
+    api = Api()
+    window = api._window = webview.create_window(TITLE, UI.as_uri(), js_api=api, width=940, height=700, min_size=(860, 640),
+                                                 background_color="#0f1a20")
+    window.events.shown += lambda: colour_title_bar(window)
+    window.events.closing += lambda: not api._lock.locked()         # never close in the middle of a change
+    webview.start(gui="edgechromium")
+
+
+if __name__ == "__main__":
+    main()

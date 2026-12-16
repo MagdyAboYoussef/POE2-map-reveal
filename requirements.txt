@@ -1,0 +1,3 @@
+pyooz>=0.0.8
+pywebview>=6.0
+pyinstaller>=6.0   # only for build.cmd

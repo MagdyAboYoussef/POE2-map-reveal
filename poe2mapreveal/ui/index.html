@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>POE2 Map Reveal</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="glow" aria-hidden="true"><i data-glow="map"></i><i data-glow="atlas"></i><i data-glow="delirium"></i><i data-glow="zoom"></i></div>
+
+<header>
+  <svg class="flag" viewBox="0 0 60 30" role="img" aria-label="Palestinian flag">
+    <path fill="#000" d="M0 0h60v10H0z"/><path fill="#fff" d="M0 10h60v10H0z"/>
+    <path fill="#149954" d="M0 20h60v10H0z"/><path fill="#e4312b" d="M0 0l20 15L0 30z"/>
+  </svg>
+  <h1>POE2 Map Reveal</h1>
+  <div class="game">
+    <p id="status" class="status">Looking for the game</p>
+    <p class="folder"><span id="folder"></span><button type="button" id="browse" class="link">Choose folder</button></p>
+  </div>
+</header>
+
+<main id="tiles" class="tiles" aria-label="Options"></main>
+
+<footer>
+  <div class="note"><p id="message" class="message" role="status" aria-live="polite"></p></div>
+  <button type="button" id="restore" class="restore">Restore original</button>
+  <button type="button" id="apply" class="apply"><span class="fill"></span><span class="label">Apply</span></button>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
