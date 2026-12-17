@@ -40,7 +40,7 @@ Click **Restore original** to undo everything. Do this before you use another to
 
 **After a game update** your options are usually switched off, because the update replaces the game's index. Open the app and click **Apply** again.
 
-On the standalone version, click **Restore original** before you update the game if you can. Otherwise about 150 MB of unused data stays in `Content.ggpk` each time.
+On the standalone version, click **Restore original** before you update the game if you can. Otherwise about 180 MB of unused data stays in `Content.ggpk` each time.
 
 ### What you need
 
@@ -48,7 +48,7 @@ On the standalone version, click **Restore original** before you update the game
 - Path of Exile 2 from Steam, from the Epic Games Store, or the standalone version from the game's website.
 - About 1 GB of free disk space.
 
-Epic and standalone support is new in version 1.2.0. It was tested with the real game's files, but not yet on a real Epic or standalone install. If you use one of these, please [tell us how it went](../../issues).
+On the standalone version, use 1.2.1 or newer: with 1.2.0 the game undid every change the next time it started. Epic and standalone support was tested with the real game's files, but not yet on a real Epic or standalone install. If you use one of these, please [tell us how it went](../../issues).
 
 ### If something goes wrong
 
@@ -74,6 +74,8 @@ Nothing touches the running game or its servers. The four options change five sm
 The game stores its files in bundles, and one index says which bundle holds each file. The app never edits the game's own bundles. It writes the changed files into one new bundle and replaces the index with a copy that points there. Restoring puts the original index back and deletes that bundle.
 
 The standalone version keeps all of this inside one file, `Content.ggpk`. There the app adds the new bundle and index at the end of the file, and then changes a single number: the position of the `Bundles2` folder. Restoring puts that number back and cuts the added part off, so the file is exactly the original again.
+
+The standalone game also checks its files every time it starts. It compares the checksum stored with each file against its server, and downloads the original again if they differ. So the changed index keeps the checksum of the original one, and your options stay on. A real game update has a new checksum, so it's still downloaded, and `PackCheck.exe` can still find and repair the changed index.
 
 The backup and your settings are in `%LOCALAPPDATA%\POE2MapReveal`.
 

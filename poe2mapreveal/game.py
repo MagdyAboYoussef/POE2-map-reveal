@@ -4,6 +4,7 @@ The game's own bundles are never edited. Changed files go into one new bundle, a
 a copy that points at it. Steam and Epic keep these files in a Bundles2 folder: FolderGame. The standalone
 version keeps them inside Content.ggpk: PackedGame.
 """
+import ctypes
 import hashlib
 import json
 import os
@@ -54,6 +55,14 @@ def registry(path, name):
         return ""
 
 
+def drives():
+    """The hard drives of this PC, without network drives, USB sticks and discs."""
+    try:
+        return [Path(d) for d in os.listdrives() if ctypes.windll.kernel32.GetDriveTypeW(d) == 3]
+    except (AttributeError, OSError):
+        return []
+
+
 def find_games():
     """Every Path of Exile 2 on this PC: from Steam, standalone and from Epic."""
     programs = Path(os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)")
@@ -78,6 +87,11 @@ def find_games():
                 games.append(Path(app["InstallLocation"]))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
+
+    # A standalone game that was moved or copied has no registry entry. The one updated last is the one in use.
+    moved = [folder for drive in drives() for where in ("", "*/", "*/Grinding Gear Games/")
+             for folder in drive.glob(where + "Path of Exile 2*") if (folder / "Content.ggpk").is_file()]
+    games += sorted(moved, key=lambda folder: (folder / "Content.ggpk").stat().st_mtime, reverse=True)
     return list(dict.fromkeys(game for game in games if is_game(game)))
 
 
@@ -253,7 +267,12 @@ class FolderGame(Game):
 class PackedGame(Game):
     """Standalone. Our files go at the end of Content.ggpk, together with a new copy of the Bundles2 folder that
     lists them. Nothing of the original is overwritten except one number: where Bundles2 is. Restoring puts that
-    number back and cuts our part off, which gives exactly the original file."""
+    number back and cuts our part off, which gives exactly the original file.
+
+    At every start the game compares the digests of the files directly in Bundles2 with its server, and downloads
+    what differs. So our index keeps the original's digest: otherwise the original would come back at the next start.
+    A real update has a new digest and is still downloaded. Our bundle goes into Folders, which the game only looks
+    into when that folder's own digest has changed."""
 
     repair = "Run PackCheck.exe in the game folder, then start the game."
 
@@ -284,7 +303,7 @@ class PackedGame(Game):
             here, _ = self._bundles(pack_file)
             index = self._index(pack_file, here)
             self._original, self._end = here, None
-            if not any(name.startswith(OURS) for name in index.names):
+            if not any(OURS in name for name in index.names):
                 return index, []                                        # never changed, or a game update replaced our part
             state = self._state()
             size = state["end"] - state["start"]
@@ -294,14 +313,17 @@ class PackedGame(Game):
             return self._index(pack_file, self._original), list(state["on"])
 
     def _new_name(self):
-        return OURS + "_0"
+        return f"Folders/{OURS}_0"
 
     def _write(self, name, bundle, new_index, on, step):
         self._undo(on=self._end)                                        # back to the original first, so parts never pile up
         with Ggpk(self.archive, change=True) as pack_file:
             here, slot = self._bundles(pack_file)
             start = pack_file.size()
-            added, ours = pack_file.overlay(pack_file.folder(here), {"_.index.bin": new_index, f"{name}.bundle.bin": bundle})
+            bundles2 = pack_file.folder(here)
+            added, ours = pack_file.overlay(bundles2, {
+                "_.index.bin": (new_index, pack_file.digest(bundles2, "_.index.bin")),
+                f"{name}.bundle.bin": (bundle, hashlib.sha256(bundle).digest())})
             write(self.backup / "state.json", json.dumps(
                 {"original": here, "ours": ours, "start": start, "end": start + len(added), "added": sha(added), "on": on}).encode())
 

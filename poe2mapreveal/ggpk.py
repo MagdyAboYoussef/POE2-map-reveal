@@ -6,12 +6,10 @@ position of the Bundles2 folder, then decides whether the game sees its original
 """
 import os
 import struct
-from bisect import bisect_left
 from collections import namedtuple
 
 from .bundles import Problem
 
-NO_DIGEST = bytes(32)       # on our own files, so the game's updater and PackCheck never take them for originals
 Folder = namedtuple("Folder", "position name digest entries slots")      # entries: [(name hash, position)]
 
 
@@ -82,35 +80,50 @@ class Ggpk:
         wanted = name_hash(name)
         return next(((at, slot) for (h, at), slot in zip(folder.entries, folder.slots) if h == wanted), None)
 
+    def _inside(self, folder, name):
+        """The position of something that must be in the folder."""
+        found = self.find(folder, name)
+        if not found:
+            raise FileNotFoundError(name)
+        return found[0]
+
     def load(self, folder, path):
         """The content of a file, for example "Folders/a.bundle.bin" inside Bundles2."""
         *folders, name = path.split("/")
         for part in folders:
-            found = self.find(folder, part)
-            if not found:
-                raise FileNotFoundError(path)
-            folder = self.folder(found[0])
-        found = self.find(folder, name)
-        if not found:
-            raise FileNotFoundError(path)
-        _, _, _, body, size = self._record(found[0], b"FILE", "<I")
+            folder = self.folder(self._inside(folder, part))
+        _, _, _, body, size = self._record(self._inside(folder, name), b"FILE", "<I")
         return self.read(body, size)
+
+    def digest(self, folder, name):
+        """The SHA-256 that is written next to a file."""
+        return self._record(self._inside(folder, name), b"FILE", "<I")[1]
 
     # ---- changing
     def overlay(self, folder, files):
-        """A copy of the folder with these files added or replaced, as records for the end of the archive.
-        Returns (the records, the position of the new folder). Writes nothing."""
-        end, added, entries = self.size(), bytearray(), list(folder.entries)
-        for name, data in files.items():
-            entry, hashes = (name_hash(name), end + len(added)), [h for h, _ in entries]
-            at = bisect_left(hashes, entry[0])                           # folders are sorted by name hash
-            entries[at:at + (entry[0] in hashes[at:at + 1])] = [entry]
-            added += self._pack(b"FILE", name, (), NO_DIGEST, data)
+        """A copy of the folder with files added or replaced, as records for the end of the archive.
+        files: {path in the folder: (content, digest)}. Returns (the records, the position of the new folder).
+        Writes nothing."""
+        added = bytearray()
+        position = self._copy(folder, files, added, self.size())
+        return bytes(added), position
+
+    def _copy(self, folder, files, added, end):
+        entries, deeper = dict(folder.entries), {}
+        for path, (data, digest) in files.items():
+            name, _, rest = path.partition("/")
+            if rest:
+                deeper.setdefault(name, {})[rest] = data, digest
+            else:
+                entries[name_hash(name)] = end + len(added)
+                added += self._pack(b"FILE", name, (), digest, data)
+        for name, inside in deeper.items():
+            entries[name_hash(name)] = self._copy(self.folder(self._inside(folder, name)), inside, added, end)
         position = end + len(added)
         # The folder keeps its digest. The game compares it with the server's to see whether there is an update.
         added += self._pack(b"PDIR", folder.name, (len(entries),), folder.digest,
-                            b"".join(struct.pack("<Iq", *e) for e in entries))
-        return bytes(added), position
+                            b"".join(struct.pack("<Iq", *e) for e in sorted(entries.items())))     # sorted by name hash
+        return position
 
     def _pack(self, tag, name, values, digest, body):
         text = (name + "\0").encode(self.encoding)

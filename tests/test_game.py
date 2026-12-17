@@ -60,13 +60,13 @@ def ggpk(files, version=4):
         at, text = len(out), (name + "\0").encode(code)
         fields = struct.pack(f"<I{len(count)}I", len(text) // width, *count) + digest + text
         out.extend(struct.pack("<I4s", 8 + len(fields) + len(body), tag) + fields + body)
-        return at
+        return at, digest
 
     def folder(name, content):
-        entries = [(name_hash(n), folder(n, c) if isinstance(c, dict) else record(b"FILE", n, hashlib.sha256(c).digest(), c))
-                   for n, c in content.items()]
-        return record(b"PDIR", name, hashlib.sha256(name.encode()).digest(),
-                      b"".join(struct.pack("<Iq", *e) for e in sorted(entries)), len(entries))
+        entries = sorted((name_hash(n), *(folder(n, c) if isinstance(c, dict) else record(b"FILE", n, hashlib.sha256(c).digest(), c)))
+                         for n, c in content.items())
+        return record(b"PDIR", name, hashlib.sha256(b"".join(digest for *_, digest in entries)).digest(),
+                      b"".join(struct.pack("<Iq", h, at) for h, at, _ in entries), len(entries))
     tree = {"Bundles2": {}, "Art": {"a.txt": b"art"}, "Media": {}}
     for path, data in files.items():
         *parents, name = path.split("/")
@@ -74,7 +74,7 @@ def ggpk(files, version=4):
         for part in parents:
             here = here.setdefault(part, {})
         here[name] = data
-    root = folder("", tree)
+    root, _ = folder("", tree)
     struct.pack_into("<I4sIqq", out, 0, 28, b"GGPK", version, root, 28)
     return bytes(out)
 
@@ -278,25 +278,50 @@ class PackedTest(Common, unittest.TestCase):
         self.archive = self.folder / "Content.ggpk"
         self.archive.write_bytes(ggpk(bundles2(files), self.version))
 
-    def update(self, files):
-        """The way the game updates itself: new records go to the end, and the folders above them get new positions."""
+    def put(self, files):
+        """New records go to the end, and the folders above them get new positions."""
         with Ggpk(self.archive, change=True) as a:
             here, slot = a.find(a.root, "Bundles2")
-            added, position = a.overlay(a.folder(here), {"_.index.bin": bundles2(files)["_.index.bin"],
-                                                         "Tiny.A.bundle.bin": bundles2(files)["Tiny.A.bundle.bin"]})
+            added, position = a.overlay(a.folder(here), {n: (data, hashlib.sha256(data).digest()) for n, data in files.items()})
             a.write(a.size(), added)
             a.write(slot, struct.pack("<q", position))
+
+    def start_game(self, files):
+        """What the game does at every start: it compares the digest of each file directly in Bundles2 with its server,
+        looks into a folder only when the digest of that folder differs, and downloads what is different."""
+        server = Path(self.root / "server.ggpk")
+        server.write_bytes(ggpk(bundles2(files), self.version))
+        with Ggpk(server) as s, Ggpk(self.archive) as a:
+            theirs, ours = (p.folder(p.find(p.root, "Bundles2")[0]) for p in (s, a))
+            self.assertEqual(ours.digest, hashlib.sha256(b"".join(
+                (a._record(at, b"FILE", "<I") if a.read(at + 4, 4) == b"FILE" else a._record(at, b"PDIR", "<II"))[1]
+                for _, at in ours.entries)).digest())
+            self.assertEqual(len(ours.entries), len(theirs.entries))
+            old = {n: s.load(theirs, n) for n in ("_.index.bin", "Tiny.A.bundle.bin") if s.digest(theirs, n) != a.digest(ours, n)}
+            if s.folder(s.find(theirs, "Folders")[0]).digest != a.folder(a.find(ours, "Folders")[0]).digest:
+                old["Folders/b.bundle.bin"] = s.load(theirs, "Folders/b.bundle.bin")
+        if old:
+            self.put(old)
+        return sorted(old)
+
+    def update(self, files):
+        self.assertIn("_.index.bin", self.start_game(files))
 
     def load(self, name):
         with Ggpk(self.archive) as a:
             return a.load(a.folder(a.find(a.root, "Bundles2")[0]), name)
 
     def touch_index(self):
-        with Ggpk(self.archive, change=True) as a:
-            here, slot = a.find(a.root, "Bundles2")
-            added, position = a.overlay(a.folder(here), {"_.index.bin": self.load("_.index.bin") + b"x"})
-            a.write(a.size(), added)
-            a.write(slot, struct.pack("<q", position))
+        self.put({"_.index.bin": self.load("_.index.bin") + b"x"})
+
+    def test_options_stay_on_when_the_game_starts(self):
+        self.assertEqual(self.start_game(FILES), [])
+        self.game.apply(ALL)
+        self.assertEqual(self.start_game(FILES), [])          # nothing to download
+        self.assertPlayable(ALL)
+        self.assertEqual(self.game.status()["on"], ALL)
+        self.game.restore()
+        self.assertEqual(self.snapshot(), self.original)
 
     def test_only_one_number_of_the_original_changes(self):
         self.game.apply(ALL)
@@ -307,8 +332,13 @@ class PackedTest(Common, unittest.TestCase):
         with Ggpk(self.archive) as a:                         # what the game compares with its server stays the same
             old = a.folder(json.loads((self.game.backup / "state.json").read_text())["original"])
             new = a.folder(a.find(a.root, "Bundles2")[0])
+            self.assertEqual(a.digest(new, "_.index.bin"), a.digest(old, "_.index.bin"))
+            folders, before = (a.folder(a.find(f, "Folders")[0]) for f in (new, old))
         self.assertEqual((new.name, new.digest), (old.name, old.digest))
-        self.assertEqual([h for h, _ in new.entries], sorted({h for h, _ in old.entries} | {name_hash("POE2MapReveal_0.bundle.bin")}))
+        self.assertEqual([h for h, _ in new.entries], [h for h, _ in old.entries])
+        self.assertEqual((folders.name, folders.digest), (before.name, before.digest))
+        self.assertEqual([h for h, _ in folders.entries],
+                         sorted([h for h, _ in before.entries] + [name_hash("POE2MapReveal_0.bundle.bin")]))
 
     def test_power_cut_at_every_write(self):
         """Also in the middle of a write. The game must stay playable, and everything can be switched off again."""
@@ -426,10 +456,21 @@ class FindTest(unittest.TestCase):
             (manifests / f"{i}.item").write_text(json.dumps({"DisplayName": name, "InstallLocation": str(where)}))
         (manifests / "broken.item").write_text("{")
         values = {"SteamPath": str(self.root / "steam"), "InstallLocation": str(custom) + "\\"}
-        with mock.patch.object(g, "registry", lambda path, name: values[name]), \
+        with mock.patch.object(g, "registry", lambda path, name: values[name]), mock.patch.object(g, "drives", lambda: []), \
                 mock.patch.dict(g.os.environ, {"ProgramFiles(x86)": str(self.root / "programs"), "ProgramData": str(self.root / "data")}):
             self.assertEqual(g.find_games(), [steam, custom, usual, epic])
         self.assertIsInstance(g.open_game(custom), g.PackedGame)
+
+    def test_moved_installs(self):
+        old = self.install("e/Games/Path of Exile 2", packed=True)
+        new = self.install("c/Path of Exile 2", packed=True)
+        self.install("c/Games/Path of Exile", packed=True)                                 # the first game, never ours
+        (self.root / "c/Clips/Path of Exile 2").mkdir(parents=True)                        # a folder that only has the name
+        g.os.utime(old / "Content.ggpk", (1, 1))
+        with mock.patch.object(g, "registry", lambda path, name: ""), \
+                mock.patch.object(g, "drives", lambda: [self.root / "e", self.root / "c", self.root / "gone"]), \
+                mock.patch.dict(g.os.environ, {"ProgramFiles(x86)": str(self.root / "no"), "ProgramData": str(self.root / "no")}):
+            self.assertEqual(g.find_games(), [new, old])
 
     def test_wrong_folder(self):
         for folder in (self.root, self.root / "nothing", ""):
