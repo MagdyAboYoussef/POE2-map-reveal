@@ -1,4 +1,4 @@
-"""The four features. Each one changes the text of one or two game files.
+"""The five features. Each one changes the text of one or two game files.
 
 After a game update this is the file to fix. Every edit first checks that the game file still looks the way
 it expects, and raises Problem if not, so a changed file is never edited blindly.
@@ -35,6 +35,15 @@ def zoom_out(text):
     return insert(text, "\tteam = 1\r\n",
                   f"\ton_initial_position_set = {{ CreateCameraZoomNode(5000.0, 5000.0, {DISTANCE:.1f}); }}\r\n",
                   after=True, ours="CreateCameraZoomNode")
+
+
+def life_bars(text):
+    # The game shows a monster's life bar once it has lost some life. One extra point of maximum life and energy shield,
+    # known only to your own game, makes every monster look hurt, so every bar stays on.
+    if "base_maximum_energy_shield = 1" in text:
+        raise Problem(OTHER_TOOL)
+    return insert(text, "\titem_drop_slots = 1\r\n", "\tbase_maximum_life = 1\r\n\tbase_maximum_energy_shield = 1\r\n",
+                  after=True, ours="base_maximum_life = 1")
 
 
 def atlas_fog(text):
@@ -124,4 +133,7 @@ FEATURES = [
              "metadata/effects/environment/league_affliction/ashes.ao": ("utf-16", delirium_ash)}),
     Feature("zoom", "Zoom out", "Moves the camera further away from your character.",
             {"metadata/characters/character.ot": ("utf-16", zoom_out)}),
+    Feature("life", "Life bars", "Keeps a life bar over every monster and minion, not just hurt ones. "
+                                 "Turn life bars on in the game's options.",
+            {"metadata/monsters/monster.ot": ("utf-16", life_bars)}),
 ]

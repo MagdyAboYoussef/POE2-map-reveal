@@ -1,6 +1,6 @@
 # POE2 Map Reveal
 
-A free Windows app with four small features for Path of Exile 2.
+A free Windows app with five small features for Path of Exile 2.
 
 This project is shared for educational purposes. Some people already use features like these through paid subscriptions. The goal is to spread awareness, so that they are either accessible to everyone or fixed by GGG.
 
@@ -12,8 +12,9 @@ This project is shared for educational purposes. Some people already use feature
 | **Map device reveal** | Clears the fog over the Atlas. Places the server hasn't sent you yet stay empty. |
 | **Delirium reveal** | Removes the grey fog and the falling ash during Delirium. |
 | **Zoom out** | Moves the camera further away from your character, to 2.4× the normal distance. |
+| **Life bars** | Keeps a life bar over every monster and minion, not just the ones that have been hit. Turn on the game's own life bars for enemies and allies in its options first. |
 
-![The app, with all four features switched on](docs/app.png)
+![The app, with all five features switched on](docs/app.png)
 
 ![A marsh in the game with the whole zone layout drawn over it](docs/map-reveal.jpg)
 
@@ -62,7 +63,7 @@ Let the game repair its own files:
 
 ## How it works
 
-Nothing touches the running game or its servers. The four options change five small files that the game reads from disk:
+Nothing touches the running game or its servers. The five options change six small files that the game reads from disk:
 
 | Option | File | Change |
 |---|---|---|
@@ -70,6 +71,7 @@ Nothing touches the running game or its servers. The four options change five sm
 | Map device reveal | `metadata/materials/environment/worldmap/worldmap_fogofwar.fxgraph` | Empties the shader graph that draws the fog |
 | Delirium reveal | `fogattachment.ao` and `ashes.ao` in `metadata/effects/environment/league_affliction` | Keeps both objects, but they draw nothing |
 | Zoom out | `metadata/characters/character.ot` | Sets the camera distance when your character appears |
+| Life bars | `metadata/monsters/monster.ot` | Adds 1 to every monster's maximum life and energy shield, only in your game. The game then treats every monster as hurt and keeps its life bar on |
 
 The game stores its files in bundles, and one index says which bundle holds each file. The app never edits the game's own bundles. It writes the changed files into one new bundle and replaces the index with a copy that points there. Restoring puts the original index back and deletes that bundle.
 
@@ -96,7 +98,7 @@ python run.py
 
 | File | What it holds |
 |---|---|
-| `poe2mapreveal/features.py` | The four options. **Fix this one when a game update breaks something** |
+| `poe2mapreveal/features.py` | The options. **Fix this one when a game update breaks something** |
 | `poe2mapreveal/game.py` | Finding the game, applying, backup and restoring |
 | `poe2mapreveal/bundles.py` | The game's bundle and index formats |
 | `poe2mapreveal/ggpk.py` | The standalone version's `Content.ggpk` |

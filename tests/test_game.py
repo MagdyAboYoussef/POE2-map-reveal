@@ -21,12 +21,14 @@ from poe2mapreveal.ggpk import Ggpk, name_hash
 PATHS = {f.id: list(f.files) for f in FEATURES}
 SHADER, ATLAS, ZOOM = PATHS["map"][0], PATHS["atlas"][0], PATHS["zoom"][0]
 FOG, ASH = PATHS["delirium"]
+MONSTER = PATHS["life"][0]
 ALL = [f.id for f in FEATURES]
 
 FILES = {                                         # only the lines the tool looks for
     SHADER: "float4 x;\r\n\tif(visibility_walkable_revealed > 0)\r\n\t\treturn x;\r\n".encode("ascii"),
     ATLAS: json.dumps({"version": 3, "nodes": [{"a": 1}], "links": [{"b": 2}]}).encode("utf-16"),
     ZOOM: "Positioned\r\n{\r\n\tteam = 1\r\n}\r\n".encode("utf-16"),
+    MONSTER: "Stats\r\n{\r\n\titem_drop_slots = 1\r\n\tbase_maximum_mana = 200\r\n}\r\n".encode("utf-16"),
     FOG: 'version 3\r\nextends "Metadata/FmtParent"\r\nRenderPasses = \'x/fogAttachment_ao_pass0.mat\''.encode("utf-16"),
     ASH: 'version 3\r\nextends "Metadata/Parent"\r\nParticleEffects { "x/weather/ashes/box.pet" }'.encode("utf-16"),
     "data/untouched.txt": b"hello",
@@ -120,6 +122,7 @@ class Common:
         self.assertIn("\tteam = 1\r\n\ton_initial_position_set = { CreateCameraZoomNode(5000.0, 5000.0, 2.4); }\r\n", self.read(ZOOM))
         self.assertNotIn("RenderPasses", self.read(FOG))
         self.assertNotIn("ParticleEffects", self.read(ASH))
+        self.assertIn("\titem_drop_slots = 1\r\n\tbase_maximum_life = 1\r\n\tbase_maximum_energy_shield = 1\r\n", self.read(MONSTER))
         self.assertEqual(self.read("data/untouched.txt", "ascii"), "hello")
         self.assertPlayable(ALL)
         self.assertEqual(self.game.status(), {"on": ALL, "problems": {}})
@@ -159,6 +162,22 @@ class Common:
             self.game.apply(ALL)
         self.assertEqual(self.snapshot(), before)
         self.game.apply(["map"])
+
+    def test_life_bars(self):
+        self.game.apply(["life"])
+        text, original = self.read(MONSTER), FILES[MONSTER].decode("utf-16")
+        self.assertEqual(text.replace("\tbase_maximum_life = 1\r\n\tbase_maximum_energy_shield = 1\r\n", ""), original)
+        self.game.apply(["zoom"])
+        self.assertNotIn("base_maximum_life", self.read(MONSTER))
+
+    def test_life_bars_after_an_update_that_moved_the_stats(self):
+        moved = FILES[MONSTER].decode("utf-16").replace("item_drop_slots = 1", "item_drop_slots = 2")
+        self.make_game({**FILES, MONSTER: moved.encode("utf-16")})
+        self.assertEqual(self.game.status()["problems"], {"life": MOVED})
+        for other in ("\tbase_maximum_life = 1\r\n", "\tbase_maximum_energy_shield = 1\r\n"):
+            changed = FILES[MONSTER].decode("utf-16").replace("\tbase_maximum_mana", other + "\tbase_maximum_mana")
+            self.make_game({**FILES, MONSTER: changed.encode("utf-16")})
+            self.assertEqual(self.game.status()["problems"], {"life": OTHER_TOOL})
 
     def test_missing_file(self):
         self.make_game({k: v for k, v in FILES.items() if k != ATLAS})
