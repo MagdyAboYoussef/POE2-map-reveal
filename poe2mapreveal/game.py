@@ -162,8 +162,8 @@ class Game:
         step(2, 5, "Changing the files")
         on, files = [f.id for f in chosen], {}
         for feature in chosen:
-            try:
-                files.update(feature.build(lambda path: index.read(self._file, path)))
+            try:                                                        # two features can change the same file
+                files.update(feature.build(lambda path: files[path] if path in files else index.read(self._file, path)))
             except Problem as e:
                 raise Problem(f"{feature.title}: {e}")
         name = self._new_name()

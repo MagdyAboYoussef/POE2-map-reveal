@@ -7,6 +7,7 @@ const ICONS = {
   atlas: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3 12h18M12 3c2.6 2.5 3.9 5.500 3.900 9s-1.300 6.500-3.900 9c-2.600-2.500-3.900-5.500-3.900-9S9.400 5.500 12 3Z",
   delirium: "M3 8.500c2-1.700 4-1.700 6 0s4 1.700 6 0 4-1.700 6 0M3 13c2-1.700 4-1.700 6 0s4 1.700 6 0 4-1.700 6 0M6 17.500c1.500-1.200 3-1.200 4.500 0s3 1.200 4.500 0 2-1.100 3-.9",
   zoom: "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5M4 4l5.500 5.500M20 4l-5.500 5.500M4 20l5.500-5.500M20 20l-5.500-5.500",
+  elite: "M12 3a8 8 0 0 0-8 8c0 2.500 1.100 4.500 3 5.800V20a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.200c1.900-1.300 3-3.300 3-5.800a8 8 0 0 0-8-8ZM9 10.300a1.400 1.400 0 1 0 0 2.800 1.400 1.400 0 0 0 0-2.800ZM15 10.300a1.400 1.400 0 1 0 0 2.800 1.400 1.400 0 0 0 0-2.800ZM10.300 21v-2.500M13.700 21v-2.500",
   life: "M12 20.500s-8-4.700-8-10.400A4.400 4.400 0 0 1 12 7.600a4.400 4.400 0 0 1 8 2.500c0 5.700-8 10.400-8 10.400ZM7.500 12.500h2.300l1.300-2.300 1.800 4.200 1.300-1.900h2.300",
 };
 let api, features = [], chosen = new Set(), status = { on: [], problems: {} }, folder = "", busy = true, checked = false, notice = null;
@@ -113,11 +114,12 @@ const query = new URLSearchParams(location.search);
 const demo = {
   on: [], wait: ms => new Promise(r => setTimeout(r, ms)),
   async start() {
-    return { folder: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2", chosen: (query.get("chosen") ?? "map,atlas,delirium,zoom,life").split(","), features: [
+    return { folder: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2", chosen: (query.get("chosen") ?? "map,atlas,delirium,zoom,elite,life").split(","), features: [
       { id: "map", title: "Map reveal", description: "Shows the whole zone on your minimap from the start." },
       { id: "atlas", title: "Map device reveal", description: "Clears the fog over the Atlas. Places the server hasn't sent you stay empty." },
       { id: "delirium", title: "Delirium reveal", description: "Removes the grey fog and the falling ash during Delirium." },
       { id: "zoom", title: "Zoom out", description: "Moves the camera further away from your character." },
+      { id: "elite", title: "Elite monsters", description: "Shows nearby rare (yellow) and unique (red) monsters on the minimap." },
       { id: "life", title: "Life bars", description: "Keeps a life bar over every monster and minion, not just hurt ones. Turn life bars on in the game's options." }] };
   },
   async check() { return { status: { on: this.on, problems: query.has("blocked") ? { map: "Another tool already changed this. Switch it off there first." } : {} } }; },

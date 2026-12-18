@@ -1,26 +1,50 @@
 # POE2 Map Reveal
 
-A free Windows app with five small features for Path of Exile 2.
+A free, open-source Windows app for Path of Exile 2 (PoE 2) with six features: map reveal, map device reveal, Delirium reveal, zoom out, elite monster icons and always-on life bars. It works with the Steam, Epic and standalone versions.
+
+**[Download the latest version](../../releases/latest).** It needs no installation and no account.
 
 This project is shared for educational purposes. Some people already use features like these through paid subscriptions. The goal is to spread awareness, so that they are either accessible to everyone or fixed by GGG.
 
+<img src="docs/app.png" width="520" alt="The app, with all six features switched on">
+
 ## Features
 
-| Option | What it does |
-|---|---|
-| **Map reveal** | Shows the whole zone on your minimap from the start. Unexplored parts are drawn faintly, at 18% brightness. |
-| **Map device reveal** | Clears the fog over the Atlas. Places the server hasn't sent you yet stay empty. |
-| **Delirium reveal** | Removes the grey fog and the falling ash during Delirium. |
-| **Zoom out** | Moves the camera further away from your character, to 2.4× the normal distance. |
-| **Life bars** | Keeps a life bar over every monster and minion, not just the ones that have been hit. Turn on the game's own life bars for enemies and allies in its options first. |
+### Map reveal
 
-![The app, with all five features switched on](docs/app.png)
+Shows the whole zone layout on your minimap from the start, often called a maphack. Unexplored parts are drawn faintly, at 18% brightness.
 
-![A marsh in the game with the whole zone layout drawn over it](docs/map-reveal.jpg)
+<img src="docs/map-reveal.jpg" width="480" alt="A marsh in the game with the whole zone layout drawn over it">
 
-*Map reveal in the game. The outlines past the blue lines are places that haven't been explored yet.*
+*The outlines past the blue lines are places that haven't been explored yet.*
 
-### The app also
+### Map device reveal
+
+Clears the fog over the Atlas, the endgame map you open with the map device. Places the server hasn't sent you yet stay empty.
+
+<img src="docs/map-device-reveal.jpg" width="480" alt="The World map with Map device reveal switched on">
+
+### Delirium reveal
+
+Removes the grey fog and the falling ash during Delirium.
+
+### Zoom out
+
+Moves the camera further away from your character, to 2.4× the normal distance, so you see more of the area around you.
+
+### Elite monsters
+
+Marks nearby rare monsters with a yellow triangle and unique monsters with a red one, on the minimap and the large map. It only finds monsters at about minimap range, and the marks of a few bosses can lag behind them when they move.
+
+<img src="docs/elite-monsters.jpg" width="400" alt="A ship deck with the zone layout drawn over it and a yellow triangle on a rare monster"> <img src="docs/elite-monsters-close.jpg" width="200" alt="A closer look at the yellow triangle">
+
+### Life bars
+
+Shows a life (health) bar over every monster and minion all the time, not just after they've been hit. Turn on the game's own life bars for enemies and allies in its options first.
+
+<img src="docs/life-bars.jpg" width="480" alt="A red life bar over every monster in a cave">
+
+## The app also
 
 - finds your Steam, Epic or standalone install by itself, and lets you choose another folder
 - saves a backup before it changes anything, and checks its own work
@@ -49,7 +73,7 @@ On the standalone version, click **Restore original** before you update the game
 - Path of Exile 2 from Steam, from the Epic Games Store, or the standalone version from the game's website.
 - About 1 GB of free disk space.
 
-On the standalone version, use 1.2.1 or newer: with 1.2.0 the game undid every change the next time it started. Epic and standalone support was tested with the real game's files, but not yet on a real Epic or standalone install. If you use one of these, please [tell us how it went](../../issues).
+On the standalone version, use 1.2.1 or newer: with 1.2.0 the game undid every change the next time it started. It was tested on a real standalone install, where the options stay on when the game starts. The Epic version was tested with the real game's files, but not yet on a real Epic install. If you use it, please [tell us how it went](../../issues).
 
 ### If something goes wrong
 
@@ -63,7 +87,7 @@ Let the game repair its own files:
 
 ## How it works
 
-Nothing touches the running game or its servers. The five options change six small files that the game reads from disk:
+Nothing touches the running game or its servers. The six options change eight small files that the game reads from disk:
 
 | Option | File | Change |
 |---|---|---|
@@ -71,6 +95,7 @@ Nothing touches the running game or its servers. The five options change six sma
 | Map device reveal | `metadata/materials/environment/worldmap/worldmap_fogofwar.fxgraph` | Empties the shader graph that draws the fog |
 | Delirium reveal | `fogattachment.ao` and `ashes.ao` in `metadata/effects/environment/league_affliction` | Keeps both objects, but they draw nothing |
 | Zoom out | `metadata/characters/character.ot` | Sets the camera distance when your character appears |
+| Elite monsters | `metadata/characters/character.ot`, `metadata/monsters/monster.ot`, and `targetmarker2.ot` and `targetmarker3.ot` in `metadata/miscellaneousobjects` | Gives your character two invisible trackers. They find nearby rare and unique monsters and put a minimap icon on each one, which follows the monster and goes away when it dies |
 | Life bars | `metadata/monsters/monster.ot` | Adds 1 to every monster's maximum life and energy shield, only in your game. The game then treats every monster as hurt and keeps its life bar on |
 
 The game stores its files in bundles, and one index says which bundle holds each file. The app never edits the game's own bundles. It writes the changed files into one new bundle and replaces the index with a copy that points there. Restoring puts the original index back and deletes that bundle.

@@ -14,15 +14,19 @@ class Problem(Exception):
     """Something we can explain to the user in a sentence or two."""
 
 
-def unpack(data):
+def unpack(data, start=0, size=None):
+    """The content of a bundle, or only `size` bytes of it from `start` on."""
     head = struct.unpack_from("<I", data, 8)[0]
     total, _, count, block = struct.unpack_from("<QQII", data, 20)
     sizes = struct.unpack_from(f"<{count}I", data, 60)
+    end = total if size is None else start + size
     out, pos = [], 12 + head
-    for i, size in enumerate(sizes):
-        out.append(ooz.decompress(data[pos:pos + size], min(block, total - i * block)))
-        pos += size
-    return b"".join(out)
+    for i, packed in enumerate(sizes):
+        if start < (i + 1) * block and i * block < end:
+            out.append(ooz.decompress(data[pos:pos + packed], min(block, total - i * block)))
+        pos += packed
+    first = start // block * block
+    return b"".join(out)[start - first:end - first]
 
 
 def pack(raw):
@@ -75,7 +79,7 @@ class Index:
         if not found:
             raise Problem("A game update moved this file, so this option needs an update.")
         _, bundle, offset, size = found
-        return unpack(load(f"{self.names[bundle]}.bundle.bin"))[offset:offset + size]
+        return unpack(load(f"{self.names[bundle]}.bundle.bin"), offset, size)
 
     def redirect(self, files, bundle_name):
         """Point the given files at one new bundle. Returns (bundle content, new index), both unpacked."""

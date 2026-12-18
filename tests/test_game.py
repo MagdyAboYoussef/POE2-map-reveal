@@ -5,6 +5,7 @@ No real game files are needed or used.
 """
 import hashlib
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -21,14 +22,17 @@ from poe2mapreveal.ggpk import Ggpk, name_hash
 PATHS = {f.id: list(f.files) for f in FEATURES}
 SHADER, ATLAS, ZOOM = PATHS["map"][0], PATHS["atlas"][0], PATHS["zoom"][0]
 FOG, ASH = PATHS["delirium"]
-MONSTER = PATHS["life"][0]
+CHARACTER, MONSTER, *TRACKERS = PATHS["elite"]            # CHARACTER is the same file as ZOOM
+NEEDS = next(f.needs for f in FEATURES if f.id == "elite")
 ALL = [f.id for f in FEATURES]
 
 FILES = {                                         # only the lines the tool looks for
     SHADER: "float4 x;\r\n\tif(visibility_walkable_revealed > 0)\r\n\t\treturn x;\r\n".encode("ascii"),
     ATLAS: json.dumps({"version": 3, "nodes": [{"a": 1}], "links": [{"b": 2}]}).encode("utf-16"),
-    ZOOM: "Positioned\r\n{\r\n\tteam = 1\r\n}\r\n".encode("utf-16"),
-    MONSTER: "Stats\r\n{\r\n\titem_drop_slots = 1\r\n\tbase_maximum_mana = 200\r\n}\r\n".encode("utf-16"),
+    ZOOM: "Positioned\r\n{\r\n\tteam = 1\r\n}\r\n\r\nclient\r\n{\r\n\tLife\r\n\t{\r\n\t\ton_death = { HideWeapons(); }\r\n\t}\r\n}".encode("utf-16"),
+    MONSTER: "Stats\r\n{\r\n\titem_drop_slots = 1\r\n\tbase_maximum_mana = 200\r\n}\r\n\r\nclient\r\n{\r\n\tBuffOrbs\r\n\t{\r\n\t}\r\n}".encode("utf-16"),
+    **{path: 'version 3\r\nextends "nothing"\r\n\r\nPositioned\r\n{\r\n\tteam = 1\r\n}'.encode("utf-16") for path in TRACKERS},
+    **{path: b"..".join(parts) for path, parts in NEEDS.items()},
     FOG: 'version 3\r\nextends "Metadata/FmtParent"\r\nRenderPasses = \'x/fogAttachment_ao_pass0.mat\''.encode("utf-16"),
     ASH: 'version 3\r\nextends "Metadata/Parent"\r\nParticleEffects { "x/weather/ashes/box.pet" }'.encode("utf-16"),
     "data/untouched.txt": b"hello",
@@ -155,7 +159,7 @@ class Common:
         self.assertEqual({k: after.get(k) for k in after}, {k: before.get(k) for k in after})
 
     def test_update_that_changes_a_file_only_stops_that_feature(self):
-        self.make_game({**FILES, ZOOM: "Positioned { team = 2 }".encode("utf-16")})
+        self.make_game({**FILES, ZOOM: FILES[ZOOM].decode("utf-16").replace("team = 1", "team = 2").encode("utf-16")})
         self.assertEqual(self.game.status()["problems"], {"zoom": MOVED})
         before = self.snapshot()
         with self.assertRaisesRegex(Problem, "Zoom out"):
@@ -163,11 +167,49 @@ class Common:
         self.assertEqual(self.snapshot(), before)
         self.game.apply(["map"])
 
+    def test_two_options_in_the_same_file(self):
+        self.game.apply(["zoom", "elite"])
+        self.assertIn("CreateCameraZoomNode", self.read(CHARACTER))
+        self.assertIn("mapreveal_start", self.read(CHARACTER))
+        for wanted, there, gone in ((["zoom"], "CreateCameraZoomNode", "mapreveal_start"), (["elite"], "mapreveal_start", "CreateCameraZoomNode")):
+            self.game.apply(wanted)
+            self.assertIn(there, self.read(CHARACTER))
+            self.assertNotIn(gone, self.read(CHARACTER))
+
+    def test_elite_scripts(self):
+        self.game.apply(["elite"])
+        for path in PATHS["elite"]:
+            text = self.read(path)
+            self.assertEqual(text.count("{"), text.count("}"), path)
+            self.assertEqual(text.count("("), text.count(")"), path)
+            self.assertEqual(text.count("\n"), text.count("\r\n"), path)
+            self.assertEqual(len(re.findall(r"^client\r\n{", text, re.M)), 1, path)
+            before, after = FILES[path].decode("utf-16"), text                   # the original text is all still there
+            self.assertTrue(after.startswith(before.removesuffix("}") if "client" in before else before), path)
+        self.assertIn("250, 320, 4, 1, 250", self.read(TRACKERS[0]))             # rare
+        self.assertIn("250, 320, 8, 1, 250", self.read(TRACKERS[1]))             # unique
+
+    def test_elite_needs_names_that_still_exist(self):
+        for path, parts in NEEDS.items():
+            for part in parts:
+                self.make_game({**FILES, path: FILES[path].replace(part, b"")})
+                self.assertEqual(self.game.status()["problems"], {"elite": MOVED})
+
+    def test_elite_stops_when_the_client_part_changed(self):
+        good = FILES[MONSTER].decode("utf-16")
+        for text in (good + "\r\nserver {}", good + "\r\n\r\nclient\r\n{\r\n}", good[:-1], good + "}", good.split("\r\n\r\n")[0]):
+            self.make_game({**FILES, MONSTER: text.encode("utf-16")})
+            self.assertEqual(self.game.status()["problems"], {"elite": MOVED}, text)
+
     def test_life_bars(self):
         self.game.apply(["life"])
         text, original = self.read(MONSTER), FILES[MONSTER].decode("utf-16")
         self.assertEqual(text.replace("\tbase_maximum_life = 1\r\n\tbase_maximum_energy_shield = 1\r\n", ""), original)
-        self.game.apply(["zoom"])
+        self.game.apply(["elite", "life"])                     # elite monsters change the same file
+        text = self.read(MONSTER)
+        self.assertEqual(text.count("base_maximum_life = 1"), 1)
+        self.assertIn("mapreveal_clear", text)
+        self.game.apply(["elite"])
         self.assertNotIn("base_maximum_life", self.read(MONSTER))
 
     def test_life_bars_after_an_update_that_moved_the_stats(self):
@@ -186,7 +228,7 @@ class Common:
     def test_changes_from_another_tool(self):
         other = {}
         for feature in FEATURES:
-            other.update(feature.build(FILES.__getitem__))
+            other.update(feature.build(lambda path: other.get(path, FILES[path])))
         self.make_game({**FILES, **other})
         self.assertEqual(self.game.status()["problems"], {f.id: OTHER_TOOL for f in FEATURES})
 

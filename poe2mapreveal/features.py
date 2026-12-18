@@ -1,10 +1,13 @@
-"""The five features. Each one changes the text of one or two game files.
+"""The six features. Each one changes the text of a few game files.
 
 After a game update this is the file to fix. Every edit first checks that the game file still looks the way
 it expects, and raises Problem if not, so a changed file is never edited blindly.
 """
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
+from functools import partial
+from itertools import accumulate
 
 from .bundles import Problem
 
@@ -110,15 +113,197 @@ client
 }""")
 
 
+def client_script(text, script):
+    """Add a script at the end of an object's client part, or in a new one if it has none."""
+    if "MinimapIcon" in text or "SpawnObject" in text:
+        raise Problem(OTHER_TOOL)
+    text, script = text.rstrip(), script.strip("\n").replace("\n", "\r\n")
+    parts = re.split(r"^client\s*{", text, flags=re.M)
+    if len(parts) == 1 and 'extends "nothing"' in text:
+        return f"{text}\r\n\r\nclient\r\n{{\r\n{script}\r\n}}\r\n"
+    # The client part has to come last: the bracket that closes it is the last character of the file.
+    depths = list(accumulate((1 if bracket == "{" else -1 for bracket in re.findall("[{}]", parts[-1])), initial=1))
+    if len(parts) != 2 or not text.endswith("}") or depths[-1] != 0 or 0 in depths[:-1]:
+        raise Problem(MOVED)
+    return f"{text[:-1]}\r\n{script}\r\n}}\r\n"
+
+
+# Elite monsters. Your character carries two invisible trackers, one for rare and one for unique monsters. They use the
+# same search as one of the game's own pets. A monster they find gets a marker, an object that is only a minimap icon.
+MARKER = "Metadata/Terrain/Gallows/Leagues/Incursion/Objects/MinimapIcons/IncursionRoomMinimapIcon"
+TRACKER = "Metadata/MiscellaneousObjects/TargetMarker"      # 2 and 3 are free. The game itself uses 1 and 4.
+TRACKERS = {2: (4, "LootFilterLargeYellowTriangle"),        # number: (the game's code for the rarity, icon). Rare
+            3: (8, "LootFilterLargeRedTriangle")}           # unique
+
+# Finds monsters up to 250 away, forgets them at 320, skips dead ones and looks every 250 ms.
+TRACKER_SCRIPT = """
+	BaseEvents
+	{
+		on_construction_complete = { AddNamedTask( EnemiesNearbyTracker, 250, 320, %d, 1, 250 ); }
+	}
+
+	Functions
+	{
+		on_enemy_entered_range =
+		{
+			local enemy = target;
+			IfExists( enemy.mapreveal_skip, {}, ()
+			{
+				IfExists( enemy.mapreveal_icon, ()
+				{
+					enemy.mapreveal_icon.SetLocation( enemy.GetLocation(), 1 );
+				}, ()
+				{
+					enemy.mapreveal_icon = SpawnObject( '%s' );
+					enemy.mapreveal_icon.SetLocation( enemy.GetLocation(), 1 );
+				} );
+				enemy.mapreveal_icon.SetMinimapIcon( %s );
+				enemy.mapreveal_icon.ShowMinimapIcon();
+			} );
+		}
+		on_enemy_exited_range =
+		{
+			local enemy = target;
+			IfExists( enemy.mapreveal_icon, ()
+			{
+				enemy.mapreveal_icon.HideMinimapIcon();
+				enemy.mapreveal_icon.Delete();
+				enemy.mapreveal_icon = null;
+			} );
+		}
+	}
+"""
+
+# Creates the trackers and keeps them where you are.
+CHARACTER_SCRIPT = """
+	StateMachine
+	{
+		define_state = "mapreveal_follow"
+		on_timer_mapreveal_follow =
+		{
+			IfExists( this.mapreveal_2, () { this.mapreveal_2.SetLocation( this.GetLocation(), 1 ); } );
+			IfExists( this.mapreveal_3, () { this.mapreveal_3.SetLocation( this.GetLocation(), 1 ); } );
+			StartStateTimer( mapreveal_follow, 0.1 );
+		}
+	}
+
+	BaseEvents
+	{
+		on_construction_complete =
+		{
+			local me = this;
+			Delay( 1.0, { If( IsLocalPlayer( me ), () { Call( mapreveal_start ); } ); } );
+		}
+	}
+
+	Functions
+	{
+		mapreveal_start =
+		{
+			IfExists( this.mapreveal_2, {}, ()
+			{
+				this.mapreveal_2 = SpawnObject( '%s2' );
+				this.mapreveal_2.SetLocation( this.GetLocation(), 1 );
+			} );
+			IfExists( this.mapreveal_3, {}, ()
+			{
+				this.mapreveal_3 = SpawnObject( '%s3' );
+				this.mapreveal_3.SetLocation( this.GetLocation(), 1 );
+			} );
+			StartStateTimer( mapreveal_follow, 0.1 );
+		}
+	}
+""" % (TRACKER, TRACKER)
+
+# Moves the icon along with its monster and removes it when the monster dies. Skipped are minions, and monsters to which
+# the game gives an icon of its own.
+MONSTER_SCRIPT = """
+	BaseEvents
+	{
+		on_construction_complete =
+		{
+			IfExists( this.owner, () { this.mapreveal_skip = 1; } );
+			IfStat( monster_minimap_icon, 0, {}, { this.mapreveal_skip = 1; } );
+		}
+		on_delete = { Call( mapreveal_clear ); }
+	}
+
+	Life
+	{
+		on_death = { Call( mapreveal_clear ); }
+	}
+
+	StateMachine
+	{
+		define_state = "mapreveal_moving"
+		define_state = "mapreveal_follow"
+		on_timer_mapreveal_follow =
+		{
+			IfState( mapreveal_moving, 1, ()
+			{
+				IfExists( this.mapreveal_icon, ()
+				{
+					this.mapreveal_icon.SetLocation( this.GetLocation(), 1 );
+					StartStateTimer( mapreveal_follow, 0.05 );
+				} );
+			} );
+		}
+	}
+
+	Positioned
+	{
+		on_position_set = { Call( mapreveal_move ); }
+		on_movement_started =
+		{
+			SetStateTo( mapreveal_moving, 1 );
+			IfExists( this.mapreveal_icon, ()
+			{
+				this.mapreveal_icon.SetLocation( this.GetLocation(), 1 );
+				StartStateTimer( mapreveal_follow, 0.05 );
+			} );
+		}
+		on_movement_finished =
+		{
+			Call( mapreveal_move );
+			SetStateTo( mapreveal_moving, 0 );
+		}
+	}
+
+	Functions
+	{
+		mapreveal_move = { IfExists( this.mapreveal_icon, () { this.mapreveal_icon.SetLocation( this.GetLocation(), 1 ); } ); }
+		mapreveal_clear =
+		{
+			IfExists( this.mapreveal_icon, ()
+			{
+				this.mapreveal_icon.HideMinimapIcon();
+				this.mapreveal_icon.Delete();
+				this.mapreveal_icon = null;
+			} );
+		}
+	}
+"""
+
+
+def named(*names):
+    """How a name is stored in the game's tables."""
+    return [f"\0{name}\0".encode("utf-16-le") for name in names]
+
+
 @dataclass
 class Feature:
     id: str
     title: str
     description: str
     files: dict          # path -> (encoding, edit function)
+    needs: dict = field(default_factory=dict)       # path -> what must be in that file. These files aren't changed.
 
     def build(self, read):
         """{path: new bytes}. `read(path)` returns the game's original bytes."""
+        for path, parts in self.needs.items():
+            data = read(path)
+            if not all(part in data for part in parts):
+                raise Problem(MOVED)
         return {path: edit(read(path).decode(encoding)).encode(encoding)
                 for path, (encoding, edit) in self.files.items()}
 
@@ -133,6 +318,14 @@ FEATURES = [
              "metadata/effects/environment/league_affliction/ashes.ao": ("utf-16", delirium_ash)}),
     Feature("zoom", "Zoom out", "Moves the camera further away from your character.",
             {"metadata/characters/character.ot": ("utf-16", zoom_out)}),
+    Feature("elite", "Elite monsters", "Shows nearby rare (yellow) and unique (red) monsters on the minimap.",
+            {"metadata/characters/character.ot": ("utf-16", partial(client_script, script=CHARACTER_SCRIPT)),
+             "metadata/monsters/monster.ot": ("utf-16", partial(client_script, script=MONSTER_SCRIPT)),
+             **{f"{TRACKER}{n}.ot".lower(): ("utf-16", partial(client_script, script=TRACKER_SCRIPT % (code, MARKER, icon)))
+                for n, (code, icon) in TRACKERS.items()}},
+            needs={f"{MARKER}.ot".lower(): ["MinimapIcon\r\n{".encode("utf-16-le")],
+                   "data/balance/minimapicons.datc64": named(*(icon for _, icon in TRACKERS.values())),
+                   "data/balance/stats.datc64": named("monster_minimap_icon")}),
     Feature("life", "Life bars", "Keeps a life bar over every monster and minion, not just hurt ones. "
                                  "Turn life bars on in the game's options.",
             {"metadata/monsters/monster.ot": ("utf-16", life_bars)}),
