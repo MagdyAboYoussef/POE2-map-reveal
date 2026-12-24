@@ -14,8 +14,26 @@ from .bundles import Problem
 OTHER_TOOL = "Another tool already changed this. Switch it off there first."
 MOVED = "A game update changed this file, so this option needs an update."
 
-BRIGHTNESS = 0.18     # how visible unexplored parts of the minimap are, from 0 to 1
-DISTANCE = 2.4        # camera distance, where 1 is the normal game
+
+@dataclass(frozen=True)
+class Setting:
+    """A slider on an option."""
+    label: str
+    low: float
+    high: float
+    step: float
+    default: float
+
+    def fit(self, value):
+        """The value if it can be used, or else the nearest one. Anything that isn't a number becomes the default."""
+        if type(value) not in (int, float) or value != value:
+            return self.default
+        return round(min(max(value, self.low), self.high), 3)
+
+
+BRIGHTNESS = Setting("Brightness", 0.05, 1, 0.01, 0.18)     # how visible unexplored parts of the minimap are, from 0 to 1
+DISTANCE = Setting("Distance", 1.1, 3, 0.1, 2.4)            # camera distance, where 1 is the normal game
+REFRESH = Setting("Refresh rate", 5, 30, 5, 20)             # how many times a second an icon follows its moving monster
 
 
 def insert(text, anchor, line, after, ours):
@@ -27,16 +45,16 @@ def insert(text, anchor, line, after, ours):
     return text.replace(anchor, anchor + line if after else line + anchor)
 
 
-def map_reveal(text):
+def map_reveal(text, brightness):
     # The minimap shader draws unexplored floor fully transparent. Give it a minimum brightness instead.
-    return insert(text, "\tif(visibility_walkable_revealed", f"\tres_color = max(res_color, {BRIGHTNESS:.4f}f);\r\n",
+    return insert(text, "\tif(visibility_walkable_revealed", f"\tres_color = max(res_color, {brightness:.4f}f);\r\n",
                   after=False, ours="\tres_color = max(res_color,")
 
 
-def zoom_out(text):
+def zoom_out(text, distance):
     # Runs once when your character appears. The two 5000s switch the game's own distance limits out of the way.
     return insert(text, "\tteam = 1\r\n",
-                  f"\ton_initial_position_set = {{ CreateCameraZoomNode(5000.0, 5000.0, {DISTANCE:.1f}); }}\r\n",
+                  f"\ton_initial_position_set = {{ CreateCameraZoomNode(5000.0, 5000.0, {distance:.1f}); }}\r\n",
                   after=True, ours="CreateCameraZoomNode")
 
 
@@ -216,7 +234,7 @@ CHARACTER_SCRIPT = """
 """ % (TRACKER, TRACKER)
 
 # Moves the icon along with its monster and removes it when the monster dies. Skipped are minions, and monsters to which
-# the game gives an icon of its own.
+# the game gives an icon of its own. INTERVAL is the time between two moves, in seconds.
 MONSTER_SCRIPT = """
 	BaseEvents
 	{
@@ -244,7 +262,7 @@ MONSTER_SCRIPT = """
 				IfExists( this.mapreveal_icon, ()
 				{
 					this.mapreveal_icon.SetLocation( this.GetLocation(), 1 );
-					StartStateTimer( mapreveal_follow, 0.05 );
+					StartStateTimer( mapreveal_follow, INTERVAL );
 				} );
 			} );
 		}
@@ -259,7 +277,7 @@ MONSTER_SCRIPT = """
 			IfExists( this.mapreveal_icon, ()
 			{
 				this.mapreveal_icon.SetLocation( this.GetLocation(), 1 );
-				StartStateTimer( mapreveal_follow, 0.05 );
+				StartStateTimer( mapreveal_follow, INTERVAL );
 			} );
 		}
 		on_movement_finished =
@@ -285,6 +303,10 @@ MONSTER_SCRIPT = """
 """
 
 
+def elite_monsters(text, refresh, script):
+    return client_script(text, script.replace("INTERVAL", f"{1 / refresh:.3f}"))
+
+
 def named(*names):
     """How a name is stored in the game's tables."""
     return [f"\0{name}\0".encode("utf-16-le") for name in names]
@@ -295,37 +317,42 @@ class Feature:
     id: str
     title: str
     description: str
-    files: dict          # path -> (encoding, edit function)
+    files: dict          # path -> (encoding, edit function). With a setting, the function also gets its value.
     needs: dict = field(default_factory=dict)       # path -> what must be in that file. These files aren't changed.
+    setting: Setting | None = None
 
-    def build(self, read):
+    def fit(self, value):
+        return self.setting.fit(value) if self.setting else None
+
+    def build(self, read, value=None):
         """{path: new bytes}. `read(path)` returns the game's original bytes."""
         for path, parts in self.needs.items():
             data = read(path)
             if not all(part in data for part in parts):
                 raise Problem(MOVED)
-        return {path: edit(read(path).decode(encoding)).encode(encoding)
+        values = [self.fit(value)] if self.setting else []
+        return {path: edit(read(path).decode(encoding), *values).encode(encoding)
                 for path, (encoding, edit) in self.files.items()}
 
 
 FEATURES = [
     Feature("map", "Map reveal", "Shows the whole zone on your minimap from the start.",
-            {"shaders/minimap_visibility_pixel.hlsl": ("ascii", map_reveal)}),
+            {"shaders/minimap_visibility_pixel.hlsl": ("ascii", map_reveal)}, setting=BRIGHTNESS),
     Feature("atlas", "Map device reveal", "Clears the fog over the Atlas. Places the server hasn't sent you stay empty.",
             {"metadata/materials/environment/worldmap/worldmap_fogofwar.fxgraph": ("utf-16", atlas_fog)}),
     Feature("delirium", "Delirium reveal", "Removes the grey fog and the falling ash during Delirium.",
             {"metadata/effects/environment/league_affliction/fogattachment.ao": ("utf-16", delirium_fog),
              "metadata/effects/environment/league_affliction/ashes.ao": ("utf-16", delirium_ash)}),
     Feature("zoom", "Zoom out", "Moves the camera further away from your character.",
-            {"metadata/characters/character.ot": ("utf-16", zoom_out)}),
+            {"metadata/characters/character.ot": ("utf-16", zoom_out)}, setting=DISTANCE),
     Feature("elite", "Elite monsters", "Shows nearby rare (yellow) and unique (red) monsters on the minimap.",
-            {"metadata/characters/character.ot": ("utf-16", partial(client_script, script=CHARACTER_SCRIPT)),
-             "metadata/monsters/monster.ot": ("utf-16", partial(client_script, script=MONSTER_SCRIPT)),
-             **{f"{TRACKER}{n}.ot".lower(): ("utf-16", partial(client_script, script=TRACKER_SCRIPT % (code, MARKER, icon)))
+            {"metadata/characters/character.ot": ("utf-16", partial(elite_monsters, script=CHARACTER_SCRIPT)),
+             "metadata/monsters/monster.ot": ("utf-16", partial(elite_monsters, script=MONSTER_SCRIPT)),
+             **{f"{TRACKER}{n}.ot".lower(): ("utf-16", partial(elite_monsters, script=TRACKER_SCRIPT % (code, MARKER, icon)))
                 for n, (code, icon) in TRACKERS.items()}},
             needs={f"{MARKER}.ot".lower(): ["MinimapIcon\r\n{".encode("utf-16-le")],
                    "data/balance/minimapicons.datc64": named(*(icon for _, icon in TRACKERS.values())),
-                   "data/balance/stats.datc64": named("monster_minimap_icon")}),
+                   "data/balance/stats.datc64": named("monster_minimap_icon")}, setting=REFRESH),
     Feature("life", "Life bars", "Keeps a life bar over every monster and minion, not just hurt ones. "
                                  "Turn life bars on in the game's options.",
             {"metadata/monsters/monster.ot": ("utf-16", life_bars)}),

@@ -22,6 +22,13 @@ DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "POE2MapReveal"
 OURS = "POE2MapReveal"                               # the name of every bundle of ours starts with this
 
 
+def with_values(chosen):
+    """{feature id: value of its setting, or None}, from such a dict or from just the ids."""
+    values = chosen if isinstance(chosen, dict) else {}
+    features = {f.id: f for f in FEATURES}
+    return {id: features[id].fit(values.get(id)) if id in features else None for id in chosen}
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -109,7 +116,7 @@ def open_game(folder):
 class Game:
     """What both kinds have in common. It remembers what it has read, so use a new one for every click. Each kind adds:
 
-    _load()      reads the game: (Index of the original files, what is on now)
+    _load()      reads the game: (Index of the original files, {feature id: value} of what is on now)
     _file(name)  the content of an original file in Bundles2
     _write()     puts our bundle and our index in place
     _undo()      puts the original index back
@@ -140,7 +147,7 @@ class Game:
                        "If that doesn't help: " + self.repair)
 
     def status(self):
-        """{"on": [feature ids], "problems": {feature id: why it can't be used}}"""
+        """{"on": [feature ids], "values": {feature id: value}, "problems": {feature id: why it can't be used}}"""
         index, on = self._load()
         problems = {}
         for feature in FEATURES:
@@ -150,15 +157,17 @@ class Game:
                 problems[feature.id] = str(e)
             except (OSError, UnicodeError):
                 problems[feature.id] = "This game file can't be read."
-        return {"on": on, "problems": problems}
+        return {"on": list(on), "values": {id: value for id, value in on.items() if value is not None}, "problems": problems}
 
     def _check_ready(self):
         if game_running():
             raise Problem("Path of Exile is running. Close it, then try again.")
 
     def apply(self, wanted, step=lambda number, total, text: None):
-        """wanted: the feature ids to switch on. Always starts from the original files, so changes never stack."""
+        """wanted: the feature ids to switch on, or {feature id: value}. Returns what is on now, with the values.
+        Always starts from the original files, so changes never stack."""
         self._check_ready()
+        wanted = with_values(wanted)
         chosen = [f for f in FEATURES if f.id in wanted]
         if not chosen:
             return self.restore(step)
@@ -169,10 +178,11 @@ class Game:
         step(1, 5, "Reading the game's index")
         index, _ = self._load()
         step(2, 5, "Changing the files")
-        on, files = [f.id for f in chosen], {}
+        on, files = {f.id: wanted[f.id] for f in chosen}, {}
         for feature in chosen:
             try:                                                        # two features can change the same file
-                files.update(feature.build(lambda path: files[path] if path in files else index.read(self._file, path)))
+                files.update(feature.build(lambda path: files[path] if path in files else index.read(self._file, path),
+                                           on[feature.id]))
             except Problem as e:
                 raise Problem(f"{feature.title}: {e}")
         name = self._new_name()
@@ -195,7 +205,7 @@ class Game:
         step(2, 2, "Putting the original files back")
         self._undo(on)
         shutil.rmtree(self.backup, ignore_errors=True)
-        return []
+        return {}
 
 
 class FolderGame(Game):
@@ -220,14 +230,14 @@ class FolderGame(Game):
 
     def _load(self):
         current = self.index_file.read_bytes()
-        self._current_sha, self._on = sha(current), []
+        self._current_sha, self._on = sha(current), {}
         self._in_use = self._state(needed=False).get("names", {}).get(self._current_sha)
         if not self._in_use:                                            # not an index that we know, so look inside
             index = self._parse(current, self._current_sha)
             self._in_use = next((name for name in self.NAMES if name in index.names), None)
             if not self._in_use:
                 self._original, self._original_sha = current, self._current_sha
-                return index, []
+                return index, {}
         state = self._state()
         try:
             self._original = (self.backup / "_.index.bin").read_bytes()
@@ -238,7 +248,7 @@ class FolderGame(Game):
         self._original_sha = sha(self._original)
         if self._original_sha != state["original"]:
             raise Problem("The backup of your original files is damaged. " + self.repair)
-        self._on = list(state["patched"][self._current_sha])
+        self._on = with_values(state["patched"][self._current_sha])
         return self._parse(self._original, self._original_sha), self._on
 
     def _new_name(self):
@@ -329,9 +339,9 @@ class PackedGame(Game):
                 if any(OURS in name for name in index.names):
                     self._state()                                       # says so if the backup is missing
                     raise self._changed_by_others()
-                return index, []                                        # never changed, or a game update replaced our part
+                return index, {}                                        # never changed, or a game update replaced our part
             self._original, self._end = state["original"], state["end"]
-            return self._index(pack_file, self._original), list(state["on"])
+            return self._index(pack_file, self._original), with_values(state["on"])
 
     def _new_name(self):
         return f"Folders/{OURS}_0"

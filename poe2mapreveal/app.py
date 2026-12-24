@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import threading
+from dataclasses import asdict
 from pathlib import Path
 
 import webview
@@ -32,10 +33,12 @@ class Api:
 
     # ---- called from the page
     def start(self):
-        saved = self._settings.get("choices")
+        saved, values = self._settings.get("choices"), self._settings.get("values", {})
         return {"folder": self._folder,
                 "chosen": [f.id for f in FEATURES if saved is None or f.id in saved],
-                "features": [{"id": f.id, "title": f.title, "description": f.description} for f in FEATURES]}
+                "values": {f.id: f.fit(values.get(f.id)) for f in FEATURES if f.setting},
+                "features": [{"id": f.id, "title": f.title, "description": f.description,
+                              "setting": asdict(f.setting) if f.setting else None} for f in FEATURES]}
 
     def check(self):
         return self._run(lambda: None)
@@ -53,8 +56,9 @@ class Api:
 
     def apply(self, wanted):
         def go():
-            on = self._open().apply(list(wanted), self._step)
-            self._save(folder=self._folder, choices=on, applied=bool(on))
+            on = self._open().apply(wanted, self._step)
+            values = {id: value for id, value in on.items() if value is not None}
+            self._save(folder=self._folder, choices=list(on), values={**self._settings.get("values", {}), **values}, applied=bool(on))
         return self._run(go)
 
     def restore(self):
@@ -139,7 +143,7 @@ def main():
     # WebView2 contacts Microsoft when it starts. Without name lookups it stays offline, like the rest of the app.
     os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = '--host-resolver-rules="MAP * ~NOTFOUND"'
     api = Api()
-    window = api._window = webview.create_window(TITLE, UI.as_uri(), js_api=api, width=940, height=700, min_size=(860, 640),
+    window = api._window = webview.create_window(TITLE, UI.as_uri(), js_api=api, width=940, height=720, min_size=(860, 680),
                                                  background_color="#0f1a20")
     window.events.shown += lambda: colour_title_bar(window)
     window.events.closing += lambda: not api._lock.locked()         # never close in the middle of a change

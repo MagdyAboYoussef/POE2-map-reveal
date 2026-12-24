@@ -25,6 +25,7 @@ FOG, ASH = PATHS["delirium"]
 CHARACTER, MONSTER, *TRACKERS = PATHS["elite"]            # CHARACTER is the same file as ZOOM
 NEEDS = next(f.needs for f in FEATURES if f.id == "elite")
 ALL = [f.id for f in FEATURES]
+DEFAULTS = {f.id: f.setting.default for f in FEATURES if f.setting}
 
 FILES = {                                         # only the lines the tool looks for
     SHADER: "float4 x;\r\n\tif(visibility_walkable_revealed > 0)\r\n\t\treturn x;\r\n".encode("ascii"),
@@ -117,7 +118,7 @@ class Common:
             (self.assertNotEqual if path in changed else self.assertEqual)(now, data, path)
 
     def test_all_features_on_and_off(self):
-        self.assertEqual(self.game.status(), {"on": [], "problems": {}})
+        self.assertEqual(self.game.status(), {"on": [], "values": {}, "problems": {}})
         steps = []
         self.game.apply(ALL, lambda n, total, text: steps.append((n, total)))
         self.assertEqual(steps, [(i, 5) for i in range(1, 6)])
@@ -129,10 +130,30 @@ class Common:
         self.assertIn("\titem_drop_slots = 1\r\n\tbase_maximum_life = 1\r\n\tbase_maximum_energy_shield = 1\r\n", self.read(MONSTER))
         self.assertEqual(self.read("data/untouched.txt", "ascii"), "hello")
         self.assertPlayable(ALL)
-        self.assertEqual(self.game.status(), {"on": ALL, "problems": {}})
+        self.assertEqual(self.game.status(), {"on": ALL, "values": DEFAULTS, "problems": {}})
         self.game.restore()
         self.assertEqual(self.snapshot(), self.original)
         self.assertFalse(self.game.backup.exists())
+
+    def test_settings(self):
+        chosen = {"map": 0.5, "zoom": 1.7, "elite": 10, "life": None}
+        self.assertEqual(self.game.apply(chosen), chosen)
+        self.assertIn("max(res_color, 0.5000f)", self.read(SHADER, "ascii"))
+        self.assertIn("CreateCameraZoomNode(5000.0, 5000.0, 1.7)", self.read(ZOOM))
+        self.assertEqual(self.read(MONSTER).count("StartStateTimer( mapreveal_follow, 0.100 )"), 2)
+        self.assertNotIn("INTERVAL", self.read(MONSTER) + self.read(CHARACTER))
+        self.assertEqual(self.game.status(), {"on": list(chosen), "values": {"map": 0.5, "zoom": 1.7, "elite": 10}, "problems": {}})
+        for value in (1.8, 1.9, 2.0):                         # the files keep their size, so only the content tells them apart
+            self.game.apply({"zoom": value})
+            self.assertIn(f"5000.0, {value})", self.read(ZOOM))
+            self.assertEqual(self.game.status()["values"], {"zoom": value})
+        self.game.restore()
+        self.assertEqual(self.snapshot(), self.original)
+
+    def test_settings_that_make_no_sense(self):
+        for value, used in ((99, 3), (-1, 1.1), (float("nan"), 2.4), (float("inf"), 3), (None, 2.4), ("9); Bad(", 2.4), (True, 2.4)):
+            self.assertEqual(self.game.apply({"zoom": value}), {"zoom": used})
+            self.assertIn(f"5000.0, {used:.1f})", self.read(ZOOM))
 
     def test_changing_a_choice_starts_from_the_original(self):
         self.game.apply(["zoom"])
@@ -149,7 +170,7 @@ class Common:
         self.game.apply(ALL)
         newer = {**FILES, "data/new.txt": b"new in this update"}
         self.update(newer)
-        self.assertEqual(self.game.status(), {"on": [], "problems": {}})
+        self.assertEqual(self.game.status(), {"on": [], "values": {}, "problems": {}})
         before = self.snapshot()
         self.game.apply(["map"])
         self.assertEqual(self.game.status()["on"], ["map"])
@@ -308,6 +329,7 @@ class FolderTest(Common, unittest.TestCase):
         state["patched"] = {key: {"map": 0.3, "zoom": 3.0} for key in state["patched"]}
         (self.game.backup / "state.json").write_text(json.dumps(state))
         self.assertEqual(self.game.status()["on"], ["map", "zoom"])
+        self.assertEqual(self.game.status()["values"], {"map": 0.3, "zoom": 3.0})
         self.game.apply(ALL)
         self.game.restore()
         self.assertEqual(self.snapshot(), self.original)
@@ -317,8 +339,10 @@ class FolderTest(Common, unittest.TestCase):
         self.game.apply(["map"])
         state = json.loads((self.game.backup / "state.json").read_text())
         del state["names"]
+        state["patched"] = {key: list(on) for key, on in state["patched"].items()}          # and there were no values
         (self.game.backup / "state.json").write_text(json.dumps(state))
         self.assertEqual(self.game.status()["on"], ["map"])
+        self.assertEqual(self.game.status()["values"], {"map": 0.18})
         self.game.apply(ALL)
         self.assertPlayable(ALL)
         self.game.restore()

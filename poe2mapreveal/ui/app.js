@@ -10,11 +10,14 @@ const ICONS = {
   elite: "M12 3a8 8 0 0 0-8 8c0 2.500 1.100 4.500 3 5.800V20a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.200c1.900-1.300 3-3.300 3-5.800a8 8 0 0 0-8-8ZM9 10.300a1.400 1.400 0 1 0 0 2.800 1.400 1.400 0 0 0 0-2.800ZM15 10.300a1.400 1.400 0 1 0 0 2.800 1.400 1.400 0 0 0 0-2.800ZM10.300 21v-2.500M13.700 21v-2.500",
   life: "M12 20.500s-8-4.700-8-10.400A4.400 4.400 0 0 1 12 7.600a4.400 4.400 0 0 1 8 2.500c0 5.700-8 10.400-8 10.400ZM7.500 12.500h2.300l1.300-2.300 1.800 4.200 1.300-1.900h2.300",
 };
-let api, features = [], chosen = new Set(), status = { on: [], problems: {} }, folder = "", busy = true, checked = false, notice = null;
+const SHOW = { map: v => `${Math.round(v * 100)}% brightness`, zoom: v => `${v.toFixed(1)}× distance`, elite: v => `${v} updates/s` };
+let api, features = [], chosen = new Set(), values = {}, status = { on: [], values: {}, problems: {} }, folder = "", busy = true, checked = false, notice = null;
 
 const tile = id => document.querySelector(`.tile[data-id="${id}"]`);
 const wanted = () => features.map(f => f.id).filter(id => chosen.has(id) && !status.problems[id]);
-const changes = () => features.filter(f => wanted().includes(f.id) !== status.on.includes(f.id)).length;
+const choices = () => Object.fromEntries(wanted().map(id => [id, values[id] ?? null]));      // what Python gets
+const changes = () => features.filter(f => wanted().includes(f.id) !== status.on.includes(f.id)
+  || wanted().includes(f.id) && f.setting && values[f.id] !== status.values[f.id]).length;
 
 function build() {
   $("tiles").replaceChildren(...features.map(f => {
@@ -33,8 +36,21 @@ function build() {
       if (!chosen.delete(f.id)) chosen.add(f.id);
       notice = null; refresh();
     };
-    return b;
+    const cell = document.createElement("div");
+    cell.className = "cell"; cell.append(b);
+    if (f.setting) { b.classList.add("tunable"); cell.append(slider(f)); }
+    return cell;
   }));
+}
+
+function slider({ id, title, setting }) {
+  const box = document.createElement("div"), input = document.createElement("input");
+  box.className = "tune"; box.dataset.tune = id;
+  Object.assign(input, { type: "range", min: setting.low, max: setting.high, step: setting.step });
+  input.setAttribute("aria-label", `${title}: ${setting.label}`);
+  input.oninput = () => { values[id] = input.valueAsNumber; notice = null; refresh(); };
+  box.append(input, document.createElement("output"));
+  return box;
 }
 
 function refresh() {
@@ -55,6 +71,12 @@ function refresh() {
     b.disabled = busy || !!problem;
     b.querySelector(".about span").textContent = problem || f.description;
     document.querySelector(`[data-glow="${f.id}"]`).classList.toggle("on", lit);
+    if (!f.setting) continue;
+    const box = document.querySelector(`[data-tune="${f.id}"]`), input = box.querySelector("input"), text = SHOW[f.id](values[f.id]);
+    input.disabled = busy || !lit;
+    input.value = values[f.id];
+    input.setAttribute("aria-valuetext", text);
+    box.querySelector("output").textContent = text;
   }
   const usable = folder && !status.error && !busy;
   $("apply").disabled = !usable || !changes();
@@ -69,7 +91,7 @@ async function work(task) {
   let answer;
   try { answer = await task(); } catch (e) { answer = { error: "Something unexpected went wrong: " + (e.message || e) }; }
   busy = false; checked = true;
-  if (answer.status) status = { on: [], problems: {}, ...answer.status };
+  if (answer.status) status = { on: [], values: {}, problems: {}, ...answer.status };
   if ("folder" in answer) folder = answer.folder;
   return answer;
 }
@@ -97,14 +119,14 @@ async function look(task) {
   refresh();
 }
 
-$("apply").onclick = () => change(() => api.apply(wanted()), wanted().length ? "Done. Start the game to see it." : "Your game files are the originals again.");
+$("apply").onclick = () => change(() => api.apply(choices()), wanted().length ? "Done. Start the game to see it." : "Your game files are the originals again.");
 $("restore").onclick = () => change(() => api.restore(), "Your game files are the originals again.");
 $("browse").onclick = () => look(() => api.browse());
 window.onfocus = () => { if (!busy && status.error) look(() => api.check()); };     // for example after an update has finished
 
 async function start() {
   const first = await api.start();
-  features = first.features; folder = first.folder; chosen = new Set(first.chosen);
+  features = first.features; folder = first.folder; chosen = new Set(first.chosen); values = first.values;
   build();
   await look(() => api.check());
 }
@@ -112,19 +134,19 @@ async function start() {
 // Opened in a normal browser with ?demo, the page works with pretend answers. Handy for changing the design.
 const query = new URLSearchParams(location.search);
 const demo = {
-  on: [], wait: ms => new Promise(r => setTimeout(r, ms)),
+  on: {}, wait: ms => new Promise(r => setTimeout(r, ms)),
   async start() {
-    return { folder: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2", chosen: (query.get("chosen") ?? "map,atlas,delirium,zoom,elite,life").split(","), features: [
-      { id: "map", title: "Map reveal", description: "Shows the whole zone on your minimap from the start." },
+    return { folder: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2", chosen: (query.get("chosen") ?? "map,atlas,delirium,zoom,elite,life").split(","), values: { map: .18, zoom: 2.4, elite: 20 }, features: [
+      { id: "map", title: "Map reveal", description: "Shows the whole zone on your minimap from the start.", setting: { label: "Brightness", low: 0.05, high: 1, step: 0.01 } },
       { id: "atlas", title: "Map device reveal", description: "Clears the fog over the Atlas. Places the server hasn't sent you stay empty." },
       { id: "delirium", title: "Delirium reveal", description: "Removes the grey fog and the falling ash during Delirium." },
-      { id: "zoom", title: "Zoom out", description: "Moves the camera further away from your character." },
-      { id: "elite", title: "Elite monsters", description: "Shows nearby rare (yellow) and unique (red) monsters on the minimap." },
+      { id: "zoom", title: "Zoom out", description: "Moves the camera further away from your character.", setting: { label: "Distance", low: 1.1, high: 3, step: 0.1 } },
+      { id: "elite", title: "Elite monsters", description: "Shows nearby rare (yellow) and unique (red) monsters on the minimap.", setting: { label: "Refresh rate", low: 5, high: 30, step: 5 } },
       { id: "life", title: "Life bars", description: "Keeps a life bar over every monster and minion, not just hurt ones. Turn life bars on in the game's options." }] };
   },
-  async check() { return { status: { on: this.on, problems: query.has("blocked") ? { map: "Another tool already changed this. Switch it off there first." } : {} } }; },
-  async apply(ids) { for (const [i, s] of ["Reading the index", "Changing the files", "Checking the result", "Saving a backup", "Writing to the game"].entries()) { onStep(i + 1, 5, s); await this.wait(450); } this.on = ids; return this.check(); },
-  async restore() { onStep(1, 1, "Restoring the files"); await this.wait(600); this.on = []; return this.check(); },
+  async check() { return { status: { on: Object.keys(this.on), values: this.on, problems: query.has("blocked") ? { map: "Another tool already changed this. Switch it off there first." } : {} } }; },
+  async apply(choices) { for (const [i, s] of ["Reading the index", "Changing the files", "Checking the result", "Saving a backup", "Writing to the game"].entries()) { onStep(i + 1, 5, s); await this.wait(450); } this.on = choices; return this.check(); },
+  async restore() { onStep(1, 1, "Restoring the files"); await this.wait(600); this.on = {}; return this.check(); },
   async browse() { return {}; },
 };
 if (query.has("demo")) { api = demo; start(); }

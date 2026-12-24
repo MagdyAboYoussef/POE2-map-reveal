@@ -12,7 +12,7 @@ This project is shared for educational purposes. Some people already use feature
 
 ### Map reveal
 
-Shows the whole zone layout on your minimap from the start, often called a maphack. Unexplored parts are drawn faintly, at 18% brightness.
+Shows the whole zone layout on your minimap from the start, often called a maphack. Unexplored parts are drawn faintly, at 18% brightness. A slider sets how bright.
 
 <img src="docs/map-reveal.jpg" width="480" alt="A marsh in the game with the whole zone layout drawn over it">
 
@@ -30,11 +30,11 @@ Removes the grey fog and the falling ash during Delirium.
 
 ### Zoom out
 
-Moves the camera further away from your character, to 2.4× the normal distance, so you see more of the area around you.
+Moves the camera further away from your character, to 2.4× the normal distance, so you see more of the area around you. A slider sets the distance, from 1.1× to 3×.
 
 ### Elite monsters
 
-Marks nearby rare monsters with a yellow triangle and unique monsters with a red one, on the minimap and the large map. It only finds monsters at about minimap range, and the marks of a few bosses can lag behind them when they move.
+Marks nearby rare monsters with a yellow triangle and unique monsters with a red one, on the minimap and the large map. It only finds monsters at about minimap range, and the marks of a few bosses can lag behind them when they move. A slider sets how often a mark follows a moving monster, from 5 to 30 times a second. It starts at 20. Lower is less work for the game.
 
 <img src="docs/elite-monsters.jpg" width="400" alt="A ship deck with the zone layout drawn over it and a yellow triangle on a rare monster"> <img src="docs/elite-monsters-close.jpg" width="200" alt="A closer look at the yellow triangle">
 
@@ -129,6 +129,6 @@ python run.py
 | `poe2mapreveal/ggpk.py` | The standalone version's `Content.ggpk` |
 | `poe2mapreveal/app.py`, `ui/` | The window |
 
-To use another brightness or camera distance, change `BRIGHTNESS` or `DISTANCE` at the top of `features.py`.
+The range and the starting value of each slider are at the top of `features.py`.
 
 Each edit checks that the game file still looks the way it expects, and stops if it doesn't. Please keep those checks strict when you change one.
