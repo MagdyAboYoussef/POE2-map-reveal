@@ -4,6 +4,7 @@ No real game files are needed or used.
   python -m unittest discover tests
 """
 import hashlib
+import importlib
 import json
 import re
 import struct
@@ -18,6 +19,9 @@ from poe2mapreveal import game as g
 from poe2mapreveal.bundles import Index, Problem, pack, path_hash, unpack
 from poe2mapreveal.features import FEATURES, MOVED, OTHER_TOOL
 from poe2mapreveal.ggpk import Ggpk, name_hash
+
+sys.modules["webview"] = mock.Mock()                      # the tests never open the window
+app = importlib.import_module("poe2mapreveal.app")
 
 PATHS = {f.id: list(f.files) for f in FEATURES}
 SHADER, ATLAS, ZOOM = PATHS["map"][0], PATHS["atlas"][0], PATHS["zoom"][0]
@@ -99,6 +103,12 @@ class Common:
             patch = mock.patch.object(g, target, value)
             patch.start()
             self.addCleanup(patch.stop)
+        for target, name, value in ((app, "SETTINGS", self.root / "settings.json"), (g, "find_games", lambda: [self.folder]),
+                                    (g, "start_game", mock.Mock())):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.start, self.new_app = g.start_game, app.Api
         self.make_game(FILES)
         self.original = self.snapshot()
         self.game = g.open_game(self.folder)
@@ -288,6 +298,43 @@ class Common:
         for wanted in (ALL, ["map"]):
             self.assertEqual(click(lambda game: game.apply(wanted)), (3, different))          # the original, and the check of both new files
         self.assertEqual(click(lambda game: game.restore()), (1, different))
+
+    # ---- the window's buttons, and the shortcuts --play and --restore
+    def test_play(self):
+        self.assertFalse(self.new_app().has_choices())
+        self.assertNotIn("error", self.new_app().apply({"map": 0.4, "life": None}))
+        self.assertTrue(self.new_app().has_choices())
+        with mock.patch.object(g.Game, "apply") as apply:                       # nothing to do, so it only starts the game
+            self.assertNotIn("error", self.new_app().play())
+        apply.assert_not_called()
+        self.update({**FILES, "data/new.txt": b"new in this update"})
+        self.assertNotIn("error", self.new_app().play())
+        self.assertEqual(g.open_game(self.folder).status()["values"], {"map": 0.4})
+        self.assertPlayable(["map", "life"])
+        self.assertEqual(self.start.call_count, 2)
+        self.assertNotIn("error", self.new_app().restore())
+        self.assertPlayable([])
+        self.assertNotIn("error", self.new_app().play())                       # restoring doesn't forget the choices
+        self.assertPlayable(["map", "life"])
+
+    def test_play_after_an_update_that_broke_an_option(self):
+        self.new_app().apply({"map": 0.4, "zoom": 2})
+        self.update({**FILES, ZOOM: FILES[ZOOM].decode("utf-16").replace("team = 1", "team = 20").encode("utf-16")})
+        self.assertRegex(self.new_app().play()["error"], "starting.*Zoom out")
+        self.assertEqual(g.open_game(self.folder).status()["on"], ["map"])
+        self.start.assert_called_once()
+        self.assertEqual(self.new_app()._settings["choices"], ["map", "zoom"])  # it comes back once the app is fixed
+
+    def test_play_doesnt_start_a_game_it_couldnt_change(self):
+        self.new_app().apply({"map": 0.4})
+        self.touch_index()
+        self.assertIn("Another tool", self.new_app().play()["error"])
+        self.start.assert_not_called()
+
+    def test_apply_and_play(self):
+        self.assertNotIn("error", self.new_app().apply({"zoom": 2}, True))
+        self.assertEqual(g.open_game(self.folder).status()["values"], {"zoom": 2})
+        self.start.assert_called_once_with(str(self.folder))
 
     def test_game_running(self):
         with mock.patch.object(g, "game_running", lambda: True):
@@ -590,6 +637,31 @@ class FindTest(unittest.TestCase):
                 mock.patch.object(g, "drives", lambda: [self.root / "e", self.root / "c", self.root / "gone"]), \
                 mock.patch.dict(g.os.environ, {"ProgramFiles(x86)": str(self.root / "no"), "ProgramData": str(self.root / "no")}):
             self.assertEqual(g.find_games(), [new, old])
+
+    def test_starting_the_game(self):
+        steam = self.install("library/steamapps/common/Path of Exile 2")
+        epic = self.install("epic/PathOfExile2")
+        (epic / ".egstore").mkdir()
+        alone = self.install("poe2", packed=True)
+        (alone / "PathOfExile.exe").touch()
+        manifests = self.root / "data/Epic/EpicGamesLauncher/Data/Manifests"
+        manifests.mkdir(parents=True)
+        (manifests / "1.item").write_text(json.dumps({"DisplayName": "Path of Exile 2", "InstallLocation": str(epic),
+                                                      "CatalogNamespace": "a", "CatalogItemId": "b", "AppName": "c"}))
+        with mock.patch.object(g.os, "startfile", create=True) as start, mock.patch.object(g, "game_running", lambda: False), \
+                mock.patch.dict(g.os.environ, {"ProgramData": str(self.root / "data")}):
+            for folder, target in ((steam, "steam://rungameid/2694490"), (alone, str(alone / "PathOfExile.exe")),
+                                   (epic, "com.epicgames.launcher://apps/a%3Ab%3Ac?action=launch&silent=true")):
+                g.start_game(folder)
+                start.assert_called_with(target, cwd=str(folder))
+            start.reset_mock()
+            (alone / "PathOfExile.exe").unlink()
+            (manifests / "1.item").unlink()
+            for folder in (alone, epic):
+                self.assertRaisesRegex(Problem, "start it the way", g.start_game, folder)
+            with mock.patch.object(g, "game_running", lambda: True):
+                self.assertRaisesRegex(Problem, "already running", g.start_game, steam)
+            start.assert_not_called()
 
     def test_wrong_folder(self):
         for folder in (self.root, self.root / "nothing", ""):

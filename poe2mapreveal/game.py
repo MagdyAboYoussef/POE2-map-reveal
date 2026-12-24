@@ -19,6 +19,7 @@ from .features import FEATURES
 from .ggpk import Ggpk
 
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "POE2MapReveal"
+STEAM_ID = 2694490                                   # Path of Exile 2 on Steam
 OURS = "POE2MapReveal"                               # the name of every bundle of ours starts with this
 
 
@@ -70,6 +71,39 @@ def drives():
         return []
 
 
+def epic_games():
+    """[(folder, the address that starts it)] of every Path of Exile 2 that the Epic launcher knows."""
+    epic, games = Path(os.environ.get("ProgramData") or r"C:\ProgramData") / "Epic/EpicGamesLauncher/Data/Manifests", []
+    for manifest in sorted(epic.glob("*.item")):
+        try:
+            app = json.loads(manifest.read_text(encoding="utf-8"))
+            if "path of exile 2" in app["DisplayName"].lower():
+                name = "%3A".join(app.get(key, "") for key in ("CatalogNamespace", "CatalogItemId", "AppName"))
+                games.append((Path(app["InstallLocation"]), f"com.epicgames.launcher://apps/{name}?action=launch&silent=true"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return games
+
+
+def start_game(folder):
+    """Starts the game the usual way: through Steam or Epic, or its own program for the standalone version."""
+    folder = Path(folder)
+    if game_running():
+        raise Problem("Path of Exile is already running.")
+    if [part.lower() for part in folder.parts[-3:-1]] == ["steamapps", "common"]:
+        target = f"steam://rungameid/{STEAM_ID}"
+    elif (folder / ".egstore").is_dir():
+        target = next((address for where, address in epic_games() if where == folder), None)
+    else:
+        target = next((str(folder / name) for name in ("PathOfExile.exe", "PathOfExile_x64.exe") if (folder / name).is_file()), None)
+    try:
+        if not target:
+            raise OSError
+        os.startfile(target, cwd=str(folder))
+    except OSError:
+        raise Problem("The game couldn't be started from here. Your options are ready, so start it the way you always do.")
+
+
 def find_games():
     """Every Path of Exile 2 on this PC: from Steam, standalone and from Epic."""
     programs = Path(os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)")
@@ -86,14 +120,7 @@ def find_games():
     games += [Path(installed)] if installed else []
     games += sorted((programs / "Grinding Gear Games").glob("Path of Exile 2*"))
 
-    epic = Path(os.environ.get("ProgramData") or r"C:\ProgramData") / "Epic/EpicGamesLauncher/Data/Manifests"
-    for manifest in sorted(epic.glob("*.item")):
-        try:
-            app = json.loads(manifest.read_text(encoding="utf-8"))
-            if "path of exile 2" in app["DisplayName"].lower():
-                games.append(Path(app["InstallLocation"]))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            pass
+    games += [folder for folder, _ in epic_games()]
 
     # A standalone game that was moved or copied has no registry entry. The one updated last is the one in use.
     moved = [folder for drive in drives() for where in ("", "*/", "*/Grinding Gear Games/")
@@ -197,6 +224,11 @@ class Game:
                 raise Problem("The self-check failed, so nothing was changed.")
         self._write(name, bundle, new_index, on, step)
         return on
+
+    def ensure(self, wanted, step=lambda number, total, text: None):
+        """Like apply, but does nothing if exactly this is on already."""
+        on = self._load()[1]
+        return on if with_values(wanted) == on else self.apply(wanted, step)
 
     def restore(self, step=lambda number, total, text: None):
         self._check_ready()

@@ -54,11 +54,13 @@ class Api:
             self._save(folder=self._folder)
         return self._run(use)
 
-    def apply(self, wanted):
+    def apply(self, wanted, play=False):
         def go():
-            on = self._open().apply(wanted, self._step)
+            on = (self._open().ensure if play else self._open().apply)(wanted, self._step)
             values = {id: value for id, value in on.items() if value is not None}
             self._save(folder=self._folder, choices=list(on), values={**self._settings.get("values", {}), **values}, applied=bool(on))
+            if play:
+                game.start_game(self._folder)
         return self._run(go)
 
     def restore(self):
@@ -66,6 +68,27 @@ class Api:
             self._open().restore(self._step)
             self._save(applied=False)
         return self._run(go)
+
+    # ---- called by a shortcut, without the window
+    def has_choices(self):
+        return bool(self._folder) and self._settings.get("choices") is not None
+
+    def play(self):
+        """Switch on what was chosen last time, if a game update switched it off, and start the game."""
+        left_out = []
+
+        def go():
+            problems, values = self._open().status()["problems"], self._settings.get("values", {})
+            chosen = [f for f in FEATURES if f.id in self._settings["choices"]]
+            left_out.extend(f.title for f in chosen if f.id in problems)
+            on = self._open().ensure({f.id: values.get(f.id) for f in chosen if f.id not in problems})
+            self._save(applied=bool(on))
+            game.start_game(self._folder)
+        answer = self._run(go)
+        if "error" not in answer and left_out:
+            answer["error"] = ("The game is starting, but a game update changed it too much for: " + ", ".join(left_out) +
+                               ". Everything else is on.")
+        return answer
 
     # ---- helpers
     def _open(self):
@@ -107,7 +130,8 @@ class Api:
         game.write(SETTINGS, json.dumps(self._settings).encode("utf-8"))
 
     def _step(self, number, total, text):
-        self._window.evaluate_js(f"onStep({number}, {total}, {json.dumps(text)})")
+        if self._window:
+            self._window.evaluate_js(f"onStep({number}, {total}, {json.dumps(text)})")
 
 
 def colour_title_bar(window):
@@ -135,14 +159,23 @@ def has_webview2():
     return False
 
 
+def message(text, icon=0x30):
+    ctypes.windll.user32.MessageBoxW(None, text, TITLE, icon)
+
+
 def main():
+    api = Api()
+    if "--restore" in sys.argv:
+        error = api.restore().get("error")
+        return message(error) if error else message("Your game files are the originals again.", 0x40)
+    if "--play" in sys.argv and api.has_choices():              # without choices, the window opens to make them
+        error = api.play().get("error")
+        return message(error) if error else None
     if not has_webview2():
-        ctypes.windll.user32.MessageBoxW(None, "This app needs Microsoft Edge WebView2, which is missing on this PC.\n\n"
-                                         "Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and start the app again.", TITLE, 0x30)
-        return
+        return message("This app needs Microsoft Edge WebView2, which is missing on this PC.\n\n"
+                       "Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and start the app again.")
     # WebView2 contacts Microsoft when it starts. Without name lookups it stays offline, like the rest of the app.
     os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = '--host-resolver-rules="MAP * ~NOTFOUND"'
-    api = Api()
     window = api._window = webview.create_window(TITLE, UI.as_uri(), js_api=api, width=940, height=720, min_size=(860, 680),
                                                  background_color="#0f1a20")
     window.events.shown += lambda: colour_title_bar(window)

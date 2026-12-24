@@ -61,9 +61,22 @@ It makes no network connections, has no account or key, and collects nothing.
 4. Open the app, switch on what you want, and click **Apply**.
 5. Start the game.
 
+**Apply and play** does the last two steps in one click.
+
 Click **Restore original** to undo everything. Do this before you use another tool that changes the game.
 
 **After a game update** your options are usually switched off, because the update replaces the game's index. Open the app and click **Apply** again.
+
+### Shortcuts
+
+Make a shortcut to `POE2-Map-Reveal.exe` and add one of these at the end of its **Target**:
+
+| Add | What the shortcut does |
+|---|---|
+| `--play` | Switches your last choices back on if a game update switched them off, then starts the game. No window opens |
+| `--restore` | Restores the original files |
+
+If Steam or Epic still has to install a game update, it does that after you click the shortcut, and your options are off. Close the game and click it again.
 
 On the standalone version, click **Restore original** before you update the game if you can. Otherwise about 180 MB of unused data stays in `Content.ggpk` each time.
 

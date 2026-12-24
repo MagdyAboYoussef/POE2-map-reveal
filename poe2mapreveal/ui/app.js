@@ -81,6 +81,8 @@ function refresh() {
   const usable = folder && !status.error && !busy;
   $("apply").disabled = !usable || !changes();
   $("restore").disabled = !usable || !on.length;
+  $("play").disabled = !usable;
+  if (!busy) $("play").querySelector(".label").textContent = changes() ? "Apply and play" : "Play";
   const show = !busy && !!notice;
   $("message").parentElement.classList.toggle("open", show);
   if (show) { $("message").textContent = notice[0]; $("message").className = "message " + notice[1]; }
@@ -97,15 +99,16 @@ async function work(task) {
 }
 
 window.onStep = (number, total, text) => {                          // called from Python
-  $("apply").querySelector(".label").textContent = text;
-  $("apply").querySelector(".fill").style.transform = `scaleX(${number / total})`;
+  const button = document.querySelector(".working");
+  button.querySelector(".label").textContent = text;
+  button.querySelector(".fill").style.transform = `scaleX(${number / total})`;
 };
 
-async function change(task, done) {
-  $("apply").classList.add("working");
+async function change(task, done, button = $("apply")) {
+  button.classList.add("working");
   const answer = await work(task);
-  $("apply").classList.remove("working");
-  $("apply").querySelector(".label").textContent = "Apply"; $("apply").querySelector(".fill").style.transform = "";
+  button.classList.remove("working");
+  $("apply").querySelector(".label").textContent = "Apply"; button.querySelector(".fill").style.transform = "";
   notice = answer.error ? [answer.error, "bad"] : [done, "good"];
   if (!answer.error) chosen = new Set(status.on.length ? status.on : []);
   refresh();
@@ -120,6 +123,7 @@ async function look(task) {
 }
 
 $("apply").onclick = () => change(() => api.apply(choices()), wanted().length ? "Done. Start the game to see it." : "Your game files are the originals again.");
+$("play").onclick = () => change(() => api.apply(choices(), true), "The game is starting.", $("play"));
 $("restore").onclick = () => change(() => api.restore(), "Your game files are the originals again.");
 $("browse").onclick = () => look(() => api.browse());
 window.onfocus = () => { if (!busy && status.error) look(() => api.check()); };     // for example after an update has finished
