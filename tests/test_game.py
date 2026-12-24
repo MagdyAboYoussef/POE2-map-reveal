@@ -246,6 +246,28 @@ class Common:
         (self.game.backup / "state.json").unlink()
         self.assertRaisesRegex(Problem, "missing", self.game.restore)
 
+    def test_nothing_is_read_twice_in_one_click(self):
+        """The index of the real game is 180 MB, so unpacking it is what takes the time."""
+        def click(action):
+            game, indexes, files, real = g.open_game(self.folder), [], [], g.unpack
+
+            def unpack(data):
+                indexes.append(data)
+                return real(data)
+
+            def file(name, real=game._file):
+                files.append(name)
+                return real(name)
+            with mock.patch.object(g, "unpack", unpack), mock.patch.object(game, "_file", file):
+                action(game)
+                game.status()
+            return len(indexes), len(files)
+        different = len({path for f in FEATURES for path in (*f.files, *f.needs)})
+        self.assertEqual(click(lambda game: None), (1, different))
+        for wanted in (ALL, ["map"]):
+            self.assertEqual(click(lambda game: game.apply(wanted)), (3, different))          # the original, and the check of both new files
+        self.assertEqual(click(lambda game: game.restore()), (1, different))
+
     def test_game_running(self):
         with mock.patch.object(g, "game_running", lambda: True):
             self.assertRaisesRegex(Problem, "running", self.game.apply, ALL)
@@ -287,6 +309,18 @@ class FolderTest(Common, unittest.TestCase):
         (self.game.backup / "state.json").write_text(json.dumps(state))
         self.assertEqual(self.game.status()["on"], ["map", "zoom"])
         self.game.apply(ALL)
+        self.game.restore()
+        self.assertEqual(self.snapshot(), self.original)
+
+    def test_state_from_version_1_4(self):
+        """Up to version 1.4 the state didn't say which bundle belongs to which index."""
+        self.game.apply(["map"])
+        state = json.loads((self.game.backup / "state.json").read_text())
+        del state["names"]
+        (self.game.backup / "state.json").write_text(json.dumps(state))
+        self.assertEqual(self.game.status()["on"], ["map"])
+        self.game.apply(ALL)
+        self.assertPlayable(ALL)
         self.game.restore()
         self.assertEqual(self.snapshot(), self.original)
 

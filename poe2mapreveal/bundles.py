@@ -57,6 +57,7 @@ class Index:
 
     def __init__(self, raw):
         self.raw, self.names, pos = raw, [], 4
+        self._found, self._contents = {}, {}            # what was looked up before, by path
         for _ in range(struct.unpack_from("<I", raw)[0]):
             n = struct.unpack_from("<I", raw, pos)[0]
             self.names.append(raw[pos + 4:pos + 4 + n].decode())
@@ -66,20 +67,24 @@ class Index:
         self.files_end = self.files + 20 * struct.unpack_from("<I", raw, pos)[0]
 
     def find(self, path):
-        """(position of the record, bundle number, offset, size), or None."""
-        key = struct.pack("<Q", path_hash(path))
-        at = self.raw.find(key, self.files, self.files_end)
-        while at >= 0 and (at - self.files) % 20:
-            at = self.raw.find(key, at + 1, self.files_end)
-        return None if at < 0 else (at, *struct.unpack_from("<III", self.raw, at + 8))
+        """(position of the record, bundle number, offset, size), or None. Searches millions of records, but only once."""
+        if path not in self._found:
+            key = struct.pack("<Q", path_hash(path))
+            at = self.raw.find(key, self.files, self.files_end)
+            while at >= 0 and (at - self.files) % 20:
+                at = self.raw.find(key, at + 1, self.files_end)
+            self._found[path] = None if at < 0 else (at, *struct.unpack_from("<III", self.raw, at + 8))
+        return self._found[path]
 
     def read(self, load, path):
-        """load: gives the content of a file in Bundles2."""
-        found = self.find(path)
-        if not found:
-            raise Problem("A game update moved this file, so this option needs an update.")
-        _, bundle, offset, size = found
-        return unpack(load(f"{self.names[bundle]}.bundle.bin"), offset, size)
+        """load: gives the content of a file in Bundles2. Each file is only read once."""
+        if path not in self._contents:
+            found = self.find(path)
+            if not found:
+                raise Problem("A game update moved this file, so this option needs an update.")
+            _, bundle, offset, size = found
+            self._contents[path] = unpack(load(f"{self.names[bundle]}.bundle.bin"), offset, size)
+        return self._contents[path]
 
     def redirect(self, files, bundle_name):
         """Point the given files at one new bundle. Returns (bundle content, new index), both unpacked."""

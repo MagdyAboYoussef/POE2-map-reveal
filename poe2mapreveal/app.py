@@ -21,7 +21,7 @@ class Api:
     """Every public method can be called from the page. They all answer with plain data."""
 
     def __init__(self):
-        self._lock, self._window = threading.Lock(), None
+        self._lock, self._window, self._game = threading.Lock(), None, None
         try:
             self._settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -46,28 +46,33 @@ class Api:
             return self.check()
 
         def use():
-            game.open_game(picked[0])             # raises Problem when it isn't the game's folder
+            self._game = game.open_game(picked[0])          # raises Problem when it isn't the game's folder
             self._folder = str(Path(picked[0]))
             self._save(folder=self._folder)
         return self._run(use)
 
     def apply(self, wanted):
         def go():
-            on = game.open_game(self._folder).apply(list(wanted), self._step)
+            on = self._open().apply(list(wanted), self._step)
             self._save(folder=self._folder, choices=on, applied=bool(on))
         return self._run(go)
 
     def restore(self):
         def go():
-            game.open_game(self._folder).restore(self._step)
+            self._open().restore(self._step)
             self._save(applied=False)
         return self._run(go)
 
     # ---- helpers
+    def _open(self):
+        """The game. An action and the check after it share one, so nothing is read twice."""
+        self._game = self._game or game.open_game(self._folder)
+        return self._game
+
     def _run(self, action):
         """Do one thing at a time, then tell the page how the game looks now."""
         with self._lock:
-            answer = {"folder": self._folder}
+            answer, self._game = {"folder": self._folder}, None
             try:
                 action()
             except Problem as e:
@@ -80,13 +85,14 @@ class Api:
             answer["folder"] = self._folder
             answer["status"] = self._status()
             answer["updated"] = bool(self._settings.get("applied")) and not answer["status"]["on"] and "error" not in answer["status"]
+            self._game = None                                       # it holds the whole index, so let it go
             return answer
 
     def _status(self):
         if not self._folder:
             return {"on": [], "problems": {}}
         try:
-            return game.open_game(self._folder).status()
+            return self._open().status()
         except Problem as e:
             return {"on": [], "problems": {}, "error": str(e)}
         except Exception as e:

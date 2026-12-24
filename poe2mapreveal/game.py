@@ -107,7 +107,7 @@ def open_game(folder):
 
 
 class Game:
-    """What both kinds have in common. Each kind adds:
+    """What both kinds have in common. It remembers what it has read, so use a new one for every click. Each kind adds:
 
     _load()      reads the game: (Index of the original files, what is on now)
     _file(name)  the content of an original file in Bundles2
@@ -119,12 +119,21 @@ class Game:
         self.folder = Path(folder)
         # One backup per game folder, so two installs never mix.
         self.backup = DATA / "backup" / sha(str(self.folder.resolve()).lower().encode())[:12]
+        self._parsed = None, None                                   # (sha, Index) of the last index
 
-    def _state(self):
+    def _state(self, needed=True):
         try:
             return json.loads((self.backup / "state.json").read_text())
         except (OSError, ValueError):
+            if not needed:
+                return {}
             raise Problem("The backup of your original files is missing. " + self.repair)
+
+    def _parse(self, data, digest):
+        """The Index in this data. Unpacking one is the slowest step of all, so the last one is kept."""
+        if self._parsed[0] != digest:
+            self._parsed = digest, Index(unpack(data))
+        return self._parsed[1]
 
     def _changed_by_others(self):
         return Problem("Another tool changed the game after this one. Switch that tool off first. "
@@ -211,42 +220,48 @@ class FolderGame(Game):
 
     def _load(self):
         current = self.index_file.read_bytes()
-        index = Index(unpack(current))
-        self._in_use, self._on = index.names, []
-        if not any(name in index.names for name in self.NAMES):
-            self._original = current
-            return index, []
+        self._current_sha, self._on = sha(current), []
+        self._in_use = self._state(needed=False).get("names", {}).get(self._current_sha)
+        if not self._in_use:                                            # not an index that we know, so look inside
+            index = self._parse(current, self._current_sha)
+            self._in_use = next((name for name in self.NAMES if name in index.names), None)
+            if not self._in_use:
+                self._original, self._original_sha = current, self._current_sha
+                return index, []
         state = self._state()
         try:
             self._original = (self.backup / "_.index.bin").read_bytes()
         except OSError:
             raise Problem("The backup of your original files is missing. " + self.repair)
-        if sha(current) not in state["patched"]:
+        if self._current_sha not in state["patched"]:
             raise self._changed_by_others()
-        if sha(self._original) != state["original"]:
+        self._original_sha = sha(self._original)
+        if self._original_sha != state["original"]:
             raise Problem("The backup of your original files is damaged. " + self.repair)
-        self._on = list(state["patched"][sha(current)])
-        return Index(unpack(self._original)), self._on
+        self._on = list(state["patched"][self._current_sha])
+        return self._parse(self._original, self._original_sha), self._on
 
     def _new_name(self):
-        return next(name for name in self.NAMES if name not in self._in_use)
+        return next(name for name in self.NAMES if name != self._in_use)
 
     def _write(self, name, bundle, new_index, on, step):
         step(4, 5, "Saving a backup")
-        original, saved = self._original, self.backup / "_.index.bin"
-        if not saved.exists() or sha(saved.read_bytes()) != sha(original):
-            write(saved, original)
-            if sha(saved.read_bytes()) != sha(original):
+        saved = self.backup / "_.index.bin"
+        if not self._on and not (saved.exists() and sha(saved.read_bytes()) == self._original_sha):
+            write(saved, self._original)
+            if sha(saved.read_bytes()) != self._original_sha:
                 raise Problem("The backup didn't save correctly, so nothing was changed.")
 
         step(5, 5, "Writing to the game")
         # The state knows both the index in place and the next one, so a power cut at any point leaves
         # something we can still recognise and restore.
-        patched = {sha(new_index): on}
+        new_sha = sha(new_index)
+        patched, names = {new_sha: on}, {new_sha: name}
         if self._on:
-            patched[sha(self.index_file.read_bytes())] = self._on
+            patched[self._current_sha], names[self._current_sha] = self._on, self._in_use
         write(self.bundles / f"{name}.bundle.bin", bundle)
-        write(self.backup / "state.json", json.dumps({"original": sha(original), "patched": patched}).encode())
+        write(self.backup / "state.json",
+              json.dumps({"original": self._original_sha, "patched": patched, "names": names}).encode())
         write(self.index_file, new_index)
         self._remove_bundles(keep=name)
 
@@ -289,10 +304,16 @@ class PackedGame(Game):
 
     def _index(self, pack_file, position):
         try:
-            return Index(unpack(pack_file.load(pack_file.folder(position), "_.index.bin")))
+            data = pack_file.load(pack_file.folder(position), "_.index.bin")
         except FileNotFoundError:
             raise Problem("The game's index is missing. Start the game so that it can finish updating, close it, "
                           "then try again. If that doesn't help: " + self.repair)
+        return self._parse(data, sha(data))
+
+    def _is_ours(self, pack_file, here, state):
+        """Whether the part we added is still in use, exactly as we wrote it."""
+        return bool(state) and here == state["ours"] and state["end"] <= pack_file.size() and \
+            sha(pack_file.read(state["start"], state["end"] - state["start"])) == state["added"]
 
     def _file(self, name):
         with Ggpk(self.archive) as pack_file:
@@ -301,14 +322,14 @@ class PackedGame(Game):
     def _load(self):
         with Ggpk(self.archive) as pack_file:
             here, _ = self._bundles(pack_file)
-            index = self._index(pack_file, here)
-            self._original, self._end = here, None
-            if not any(OURS in name for name in index.names):
+            state = self._state(needed=False)
+            if not self._is_ours(pack_file, here, state):
+                index = self._index(pack_file, here)
+                self._original, self._end = here, None
+                if any(OURS in name for name in index.names):
+                    self._state()                                       # says so if the backup is missing
+                    raise self._changed_by_others()
                 return index, []                                        # never changed, or a game update replaced our part
-            state = self._state()
-            size = state["end"] - state["start"]
-            if here != state["ours"] or sha(pack_file.read(state["start"], size)) != state["added"]:
-                raise self._changed_by_others()
             self._original, self._end = state["original"], state["end"]
             return self._index(pack_file, self._original), list(state["on"])
 
