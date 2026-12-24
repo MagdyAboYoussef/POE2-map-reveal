@@ -643,13 +643,16 @@ class FindTest(unittest.TestCase):
         epic = self.install("epic/PathOfExile2")
         (epic / ".egstore").mkdir()
         alone = self.install("poe2", packed=True)
-        (alone / "PathOfExile.exe").touch()
+        planted = self.install("c/Path of Exile 2", packed=True)                           # only looks like the game
+        for folder in (alone, planted):
+            (folder / "PathOfExile.exe").touch()
         manifests = self.root / "data/Epic/EpicGamesLauncher/Data/Manifests"
         manifests.mkdir(parents=True)
         (manifests / "1.item").write_text(json.dumps({"DisplayName": "Path of Exile 2", "InstallLocation": str(epic),
                                                       "CatalogNamespace": "a", "CatalogItemId": "b", "AppName": "c"}))
         with mock.patch.object(g.os, "startfile", create=True) as start, mock.patch.object(g, "game_running", lambda: False), \
-                mock.patch.dict(g.os.environ, {"ProgramData": str(self.root / "data")}):
+                mock.patch.object(g, "registry", lambda path, name: str(alone)), \
+                mock.patch.dict(g.os.environ, {"ProgramData": str(self.root / "data"), "ProgramFiles(x86)": str(self.root / "no")}):
             for folder, target in ((steam, "steam://rungameid/2694490"), (alone, str(alone / "PathOfExile.exe")),
                                    (epic, "com.epicgames.launcher://apps/a%3Ab%3Ac?action=launch&silent=true")):
                 g.start_game(folder)
@@ -657,7 +660,7 @@ class FindTest(unittest.TestCase):
             start.reset_mock()
             (alone / "PathOfExile.exe").unlink()
             (manifests / "1.item").unlink()
-            for folder in (alone, epic):
+            for folder in (alone, epic, planted):
                 self.assertRaisesRegex(Problem, "start it the way", g.start_game, folder)
             with mock.patch.object(g, "game_running", lambda: True):
                 self.assertRaisesRegex(Problem, "already running", g.start_game, steam)

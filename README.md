@@ -61,7 +61,7 @@ It makes no network connections, has no account or key, and collects nothing.
 4. Open the app, switch on what you want, and click **Apply**.
 5. Start the game.
 
-**Apply and play** does the last two steps in one click.
+**Apply and play** does the last two steps in one click. A standalone game that was moved to another folder has to be started by hand.
 
 Click **Restore original** to undo everything. Do this before you use another tool that changes the game.
 

@@ -85,6 +85,13 @@ def epic_games():
     return games
 
 
+def installed_games():
+    """Where the standalone version says it is, and its usual place."""
+    installed = registry(r"Software\GrindingGearGames\Path of Exile 2", "InstallLocation")
+    programs = Path(os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)")
+    return ([Path(installed)] if installed else []) + sorted((programs / "Grinding Gear Games").glob("Path of Exile 2*"))
+
+
 def start_game(folder):
     """Starts the game the usual way: through Steam or Epic, or its own program for the standalone version."""
     folder = Path(folder)
@@ -94,8 +101,10 @@ def start_game(folder):
         target = f"steam://rungameid/{STEAM_ID}"
     elif (folder / ".egstore").is_dir():
         target = next((address for where, address in epic_games() if where == folder), None)
-    else:
+    elif folder in installed_games():
         target = next((str(folder / name) for name in ("PathOfExile.exe", "PathOfExile_x64.exe") if (folder / name).is_file()), None)
+    else:
+        target = None                               # found by its name only, so its programs could be anybody's
     try:
         if not target:
             raise OSError
@@ -116,10 +125,7 @@ def find_games():
             pass
     games = [library / "steamapps" / "common" / "Path of Exile 2" for library in libraries]
 
-    installed = registry(r"Software\GrindingGearGames\Path of Exile 2", "InstallLocation")
-    games += [Path(installed)] if installed else []
-    games += sorted((programs / "Grinding Gear Games").glob("Path of Exile 2*"))
-
+    games += installed_games()
     games += [folder for folder, _ in epic_games()]
 
     # A standalone game that was moved or copied has no registry entry. The one updated last is the one in use.
