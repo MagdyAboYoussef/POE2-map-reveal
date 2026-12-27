@@ -1,12 +1,12 @@
 # POE2 Map Reveal
 
-A free, open-source Windows app for Path of Exile 2 (PoE 2) with six features: map reveal, map device reveal, Delirium reveal, zoom out, elite monster icons and always-on life bars. It works with the Steam, Epic and standalone versions.
+A free, open-source Windows app for Path of Exile 2 (PoE 2) with eight features: map reveal, map device reveal, Delirium reveal, zoom out, elite monster icons, always-on life bars, content icons and far icons. It works with the Steam, Epic and standalone versions.
 
 **[Download the latest version](../../releases/latest).** It needs no installation and no account.
 
 This project is shared for educational purposes. Some people already use features like these through paid subscriptions. The goal is to spread awareness, so that they are either accessible to everyone or fixed by GGG.
 
-<img src="docs/app.png" width="520" alt="The app, with all six features switched on">
+<img src="docs/app.png" width="520" alt="The app, with all eight features switched on">
 
 ## Features
 
@@ -43,6 +43,26 @@ Marks nearby rare monsters with a yellow triangle and unique monsters with a red
 Shows a life (health) bar over every monster and minion all the time, not just after they've been hit. Turn on the game's own life bars for enemies and allies in its options first.
 
 <img src="docs/life-bars.jpg" width="480" alt="A red life bar over every monster in a cave">
+
+### Content icons
+
+Shows strongboxes, shrines, essences and supply chests on your minimap a little before you reach them. Each of them already has an icon in the game, but the game only draws it on ground you have explored. With this option, the ground around one counts as explored as soon as your game knows about it. The server only tells your game about them when you are fairly close, so they can't be shown from across the zone.
+
+### Far icons
+
+Marks these places on your minimap from the moment you enter a zone, before you have been near them:
+
+| Place | Mark |
+|---|---|
+| Boss room | Red upside-down house, the game's own boss room icon |
+| Checkpoint | Small cyan square, until you touch the checkpoint |
+| Waypoint | Blue diamond |
+| Exit to another area | Orange kite |
+| Secret room | Purple hexagon |
+| Supplies | Green star |
+| Breach with a fixed place | Small red moon |
+
+The marks are the coloured shapes that loot filters use, because the game draws no other icon for a place it hasn't sent you yet. When you get close, the mark goes and the game's own icon takes over. Only places that belong to a zone's fixed rooms can be marked. What the server places at random, like most strongboxes, shrines and essences, can't. It was tested in the campaign on the Steam version.
 
 ## The app also
 
@@ -100,7 +120,7 @@ Let the game repair its own files:
 
 ## How it works
 
-Nothing touches the running game or its servers. The six options change eight small files that the game reads from disk:
+Nothing touches the running game or its servers. The options change files that the game reads from disk. Seven of them change a few small files, and Far icons also adds a line to about 2,300 room files:
 
 | Option | File | Change |
 |---|---|---|
@@ -110,6 +130,8 @@ Nothing touches the running game or its servers. The six options change eight sm
 | Zoom out | `metadata/characters/character.ot` | Sets the camera distance when your character appears |
 | Elite monsters | `metadata/characters/character.ot`, `metadata/monsters/monster.ot`, and `targetmarker2.ot` and `targetmarker3.ot` in `metadata/miscellaneousobjects` | Gives your character two invisible trackers. They find nearby rare and unique monsters and put a minimap icon on each one, which follows the monster and goes away when it dies |
 | Life bars | `metadata/monsters/monster.ot` | Adds 1 to every monster's maximum life and energy shield, only in your game. The game then treats every monster as hurt and keeps its life bar on |
+| Content icons | `strongbox.ot` and `gemstrongbox.ot` in `metadata/chests/strongboxes`, `metadata/chests/conquerors/supplieschestbase.ot`, `metadata/shrines/shrine.ot`, and `monolith.ot` and `monolith_landmark.ot` in `metadata/miscellaneousobjects` | Marks the ground around each one as explored when it appears, the way the game does for a checkpoint. The game then draws the object's own icon |
+| Far icons | About 2,300 room files (`.arm`), `metadata/characters/character.ot`, seven unused test objects in `metadata/terrain/testareas`, and the game's waypoint, exit, checkpoint, boss room, Breach and supplies objects | Every room file that holds one of these places gets one more line: an invisible marker that only your game creates. When your character appears, each marker gets a minimap icon. The real object hides that icon when it arrives, a checkpoint when you touch it |
 
 The game stores its files in bundles, and one index says which bundle holds each file. The app never edits the game's own bundles. It writes the changed files into one new bundle and replaces the index with a copy that points there. Restoring puts the original index back and deletes that bundle.
 
@@ -137,11 +159,12 @@ python run.py
 | File | What it holds |
 |---|---|
 | `poe2mapreveal/features.py` | The options. **Fix this one when a game update breaks something** |
+| `poe2mapreveal/far.py` | Far icons: finding the places in the room files and marking them |
 | `poe2mapreveal/game.py` | Finding the game, applying, backup and restoring |
 | `poe2mapreveal/bundles.py` | The game's bundle and index formats |
 | `poe2mapreveal/ggpk.py` | The standalone version's `Content.ggpk` |
 | `poe2mapreveal/app.py`, `ui/` | The window |
 
-The range and the starting value of each slider are at the top of `features.py`.
+The range and the starting value of each slider are at the top of `features.py`. The recommended value shown under each slider is in `ui/app.js`.
 
 Each edit checks that the game file still looks the way it expects, and stops if it doesn't. Please keep those checks strict when you change one.

@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from poe2mapreveal import game as g
+from poe2mapreveal import far, game as g
 from poe2mapreveal.bundles import Index, Problem, pack, path_hash, unpack
 from poe2mapreveal.features import FEATURES, MOVED, OTHER_TOOL
 from poe2mapreveal.ggpk import Ggpk, name_hash
@@ -27,6 +27,9 @@ PATHS = {f.id: list(f.files) for f in FEATURES}
 SHADER, ATLAS, ZOOM = PATHS["map"][0], PATHS["atlas"][0], PATHS["zoom"][0]
 FOG, ASH = PATHS["delirium"]
 CHARACTER, MONSTER, *TRACKERS = PATHS["elite"]            # CHARACTER is the same file as ZOOM
+CONTENT = PATHS["content"]
+ROOM = "metadata/terrain/maps/tiny/rooms/entrance.arm"       # far icons find it by looking through the game
+PLACE = '10 20 0 -0 0 0 0 1 0 0 0 1 "%s" "%s" 0\n'              # a line of a room file
 NEEDS = next(f.needs for f in FEATURES if f.id == "elite")
 ALL = [f.id for f in FEATURES]
 DEFAULTS = {f.id: f.setting.default for f in FEATURES if f.setting}
@@ -37,7 +40,17 @@ FILES = {                                         # only the lines the tool look
     ZOOM: "Positioned\r\n{\r\n\tteam = 1\r\n}\r\n\r\nclient\r\n{\r\n\tLife\r\n\t{\r\n\t\ton_death = { HideWeapons(); }\r\n\t}\r\n}".encode("utf-16"),
     MONSTER: "Stats\r\n{\r\n\titem_drop_slots = 1\r\n\tbase_maximum_mana = 200\r\n}\r\n\r\nclient\r\n{\r\n\tBuffOrbs\r\n\t{\r\n\t}\r\n}".encode("utf-16"),
     **{path: 'version 3\r\nextends "nothing"\r\n\r\nPositioned\r\n{\r\n\tteam = 1\r\n}'.encode("utf-16") for path in TRACKERS},
-    **{path: b"..".join(parts) for path, parts in NEEDS.items()},
+    **{path: b"..".join(part for f in FEATURES for part in f.needs.get(path, [])) for f in FEATURES for path in f.needs},
+    **{path: 'version 3\r\nextends "nothing"\r\n\r\nMinimapIcon\r\n{\r\n\ticon = 9\r\n}\r\n\r\nclient\r\n{\r\n\tRender {}\r\n}'.encode("utf-16")
+       for path in far.ARRIVING},
+    **{path: ('version 3\r\nextends "nothing"\r\n\r\nclient\r\n{\r\n\tStateMachine\r\n\t{\r\n'
+              '\t\ton_state_checkpoint_state_1 = { SetMinimapIcon( Checkpoint ); }\r\n\t}\r\n}').encode("utf-16")
+       for path in far.CHECKPOINTS},
+    **{f"{carrier}.ot".lower(): f'version 3\r\nextends "nothing"\r\n\r\nPositioned\r\n{{\r\n\t{original}\r\n}}'.encode("utf-16")
+       for _, carrier, original, _ in far.KINDS.values()},
+    ROOM: ('version 36\n1\n"forcedblank"\n' + PLACE % ("x/Waypoint_01.ao", "Metadata/MiscellaneousObjects/Waypoint") + "-1\n0\n").encode("utf-16"),
+    **{path: f'version 3{end}{end}MinimapIcon{end}{{{end}}}{end}{end}client{end}{{{end}\tRender {{}}{end}}}'.encode("utf-16")
+       for path, end in zip(CONTENT, ("\r\n", "\n") * 3, strict=True)},           # the game mixes line endings here
     FOG: 'version 3\r\nextends "Metadata/FmtParent"\r\nRenderPasses = \'x/fogAttachment_ao_pass0.mat\''.encode("utf-16"),
     ASH: 'version 3\r\nextends "Metadata/Parent"\r\nParticleEffects { "x/weather/ashes/box.pet" }'.encode("utf-16"),
     "data/untouched.txt": b"hello",
@@ -58,7 +71,15 @@ def bundles2(files):
     raw = struct.pack("<I", len(names))
     for name, content in zip(names, bundles):
         raw += struct.pack("<I", len(name)) + name.encode() + struct.pack("<I", len(content))
-    raw += struct.pack("<I", len(records)) + b"".join(records) + b"the folder list, which must stay as it is"
+    folders, listed, texts = {}, b"", b""                 # the list of every path: one record per folder, then all the names
+    for path in files:
+        folders.setdefault(path.rpartition("/")[0] + "/", []).append(path)
+    for folder, paths in folders.items():                 # 0, the beginning that the names share, 0, then each name's own end
+        text = struct.pack("<II", 0, 1) + folder.encode() + b"\0" + struct.pack("<I", 0) + b"".join(
+            struct.pack("<I", 1) + path[len(folder):].encode() + b"\0" for path in paths)
+        listed += struct.pack("<QIII", path_hash(folder[:-1]), len(texts), len(text), 0)
+        texts += text
+    raw += struct.pack("<I", len(records)) + b"".join(records) + struct.pack("<I", len(folders)) + listed + pack(texts)
     return {"_.index.bin": pack(raw), **{f"{n}.bundle.bin": pack(b) for n, b in zip(names, bundles)}}
 
 
@@ -122,7 +143,7 @@ class Common:
 
     def assertPlayable(self, on):
         """Every file can be read, and the changes are exactly those of the options that are on."""
-        changed = {path for feature in FEATURES if feature.id in on for path in feature.files}
+        changed = {path for feature in FEATURES if feature.id in on for path in feature.files} | ({ROOM} if "far" in on else set())
         for path, data in FILES.items():
             now = Index(unpack(self.load("_.index.bin"))).read(self.load, path)
             (self.assertNotEqual if path in changed else self.assertEqual)(now, data, path)
@@ -224,7 +245,7 @@ class Common:
         for path, parts in NEEDS.items():
             for part in parts:
                 self.make_game({**FILES, path: FILES[path].replace(part, b"")})
-                self.assertEqual(self.game.status()["problems"], {"elite": MOVED})
+                self.assertEqual(self.game.status()["problems"], {f.id: MOVED for f in FEATURES if part in f.needs.get(path, [])})
 
     def test_elite_stops_when_the_client_part_changed(self):
         good = FILES[MONSTER].decode("utf-16")
@@ -251,6 +272,63 @@ class Common:
             changed = FILES[MONSTER].decode("utf-16").replace("\tbase_maximum_mana", other + "\tbase_maximum_mana")
             self.make_game({**FILES, MONSTER: changed.encode("utf-16")})
             self.assertEqual(self.game.status()["problems"], {"life": OTHER_TOOL})
+
+    def test_content_icons(self):
+        self.game.apply(["content"])
+        for path in CONTENT:
+            text = self.read(path)
+            self.assertRegex(text, r"client\s+{\s+Render {}\s+BaseEvents\s+{\s+on_construction_complete =\s+{\s+Delay\( 0.1, { RevealMinimapInRadius\( 20 \); } \);\s+}\s+}\s+}\s*$")
+            self.assertEqual(text.count("{"), text.count("}"), path)
+        own = FILES[CONTENT[0]].decode("utf-16").replace("Render {}", "BaseEvents\r\n\t{\r\n\t\ton_construction_complete = { Own(); }\r\n\t}")
+        self.make_game({**FILES, CONTENT[0]: own.encode("utf-16")})          # the game's own handler stays, with ours in it
+        self.game.apply(["content"])
+        self.assertRegex(self.read(CONTENT[0]), r"on_construction_complete = {\s+Delay\( 0.1, { RevealMinimapInRadius\( 20 \); } \); Own\(\); }")
+        self.assertEqual(self.read(CONTENT[0]).count("on_construction_complete"), 1)
+        old = own.replace("on_construction_complete = { Own(); }", "/* on_construction_complete = { Own(); } */")
+        self.make_game({**FILES, CONTENT[0]: old.encode("utf-16")})          # one that is commented out doesn't count
+        self.game.apply(["content"])
+        self.assertRegex(self.read(CONTENT[0]), r"\*/\s+}\s+BaseEvents\s+{\s+on_construction_complete =\s+{\s+Delay")
+        self.make_game({**FILES, CONTENT[0]: FILES[CONTENT[0]].decode("utf-16").replace("client", "server").encode("utf-16")})
+        self.assertEqual(self.game.status()["problems"], {"content": MOVED})
+
+    def test_far_icons(self):
+        self.game.apply(["far"])
+        waypoint = PLACE % (far.MODEL, far.KINDS["waypoint"][1])
+        self.assertEqual(self.read(ROOM), FILES[ROOM].decode("utf-16").replace('" 0\n-1\n', '" 0\n' + waypoint + "-1\n"))
+        for icon, carrier, *_ in far.KINDS.values():
+            self.assertIn(f"SetMinimapIcon( {icon} );", self.read(f"{carrier}.ot".lower()))
+            self.assertNotIn("RevealMinimapInRadius", self.read(f"{carrier}.ot".lower()))
+        for path in far.CHECKPOINTS:                          # its far icon stays until it is touched, and no ring
+            self.assertIn(f"{far.TOUCHED} {far.GONE}", self.read(path))
+            self.assertNotIn("RevealMinimapInRadius", self.read(path))
+        self.assertNotIn(far.OBJECTS + "secretroomminimapicon.ot", next(f.files for f in FEATURES if f.id == "far"))
+        for path in next(f.files for f in FEATURES if f.id == "far"):
+            text = self.read(path)
+            self.assertEqual(text.count("{"), text.count("}"), path)
+            self.assertEqual(text.count("("), text.count(")"), path)
+            self.assertEqual(len(re.findall(r"^client\s*{", text, re.M)), 1, path)
+            self.assertIn("mapreveal_far", text, path)
+            self.assertLessEqual(text.count("on_construction_complete"), 1, path)
+        self.game.apply(["zoom", "elite", "content", "far"])            # they share the character and the supplies chest
+        for words in ("CreateCameraZoomNode", "mapreveal_start", "mapreveal_far_again"):
+            self.assertIn(words, self.read(CHARACTER))
+        self.assertEqual(self.read(far.SUPPLIES).count("RevealMinimapInRadius"), 2)
+        for path in (CHARACTER, far.SUPPLIES):                # an object runs one handler when it appears: all the code is in it
+            self.assertEqual(self.read(path).count("on_construction_complete"), 1, path)
+            self.assertEqual(self.read(path).count("{"), self.read(path).count("}"), path)
+        self.game.apply(["map"])
+        self.assertEqual(self.read(ROOM), FILES[ROOM].decode("utf-16"))
+        odd = FILES[ZOOM].decode("utf-16").replace("on_death = { HideWeapons(); }", 'on_construction_complete = "HideWeapons();"')
+        self.make_game({**FILES, ZOOM: odd.encode("utf-16")})          # a handler written in a way we can't add to
+        self.assertEqual(self.game.status()["problems"], {"far": MOVED})
+
+    def test_far_icons_skip_a_room_they_cant_read(self):
+        for room in (FILES[ROOM].replace("version 36".encode("utf-16-le"), "version 37".encode("utf-16-le")), b"\xff\xfe\x00", b""):
+            self.make_game({**FILES, ROOM: room})
+            self.assertEqual(self.game.status()["problems"], {})
+            g.open_game(self.folder).apply(["far"])
+            self.assertEqual(self.read(ROOM, "latin-1"), room.decode("latin-1"))
+            g.open_game(self.folder).restore()
 
     def test_missing_file(self):
         self.make_game({k: v for k, v in FILES.items() if k != ATLAS})
@@ -295,7 +373,7 @@ class Common:
             return len(indexes), len(files)
         different = len({path for f in FEATURES for path in (*f.files, *f.needs)})
         self.assertEqual(click(lambda game: None), (1, different))
-        for wanted in (ALL, ["map"]):
+        for wanted in ([id for id in ALL if id != "far"], ["map"]):          # far icons go through the bundles once more
             self.assertEqual(click(lambda game: game.apply(wanted)), (3, different))          # the original, and the check of both new files
         self.assertEqual(click(lambda game: game.restore()), (1, different))
 
@@ -669,6 +747,71 @@ class FindTest(unittest.TestCase):
     def test_wrong_folder(self):
         for folder in (self.root, self.root / "nothing", ""):
             self.assertRaisesRegex(Problem, "Bundles2 or Content.ggpk", g.open_game, folder)
+
+
+class FarTest(unittest.TestCase):
+    """The parts of the far icons that need no game."""
+
+    def test_which_objects_are_places(self):
+        icon, own = 'MinimapIcon\r\n{\r\n\t%s\r\n}\r\n', 'client\r\n{\r\n\tStateMachine\r\n\t{\r\n\t\ton_state_x_1 = { HideMinimapIcon(); }\r\n\t}\r\n}'
+        objects = {
+            far.OBJECTS + "waypoint.ot": 'extends "nothing"\r\n' + icon % "icon = 9",
+            "metadata/a/boat.ot": 'extends "Metadata/MiscellaneousObjects/Waypoint"\r\n',
+            "metadata/a/boat2.ot": 'version 3\r\nextends "Metadata/A/Boat"\r\nextends "Metadata/Gone"\r\n',
+            "metadata/a/past.ot": 'extends "Metadata/MiscellaneousObjects/Waypoint"\r\n' + icon % 'show_flag = "InThePast"',
+            "metadata/a/hidden.ot": 'extends "Metadata/A/Boat"\r\n' + icon % "start_hidden = true",
+            far.OBJECTS + "areatransition.ot": 'extends "nothing"\r\n' + icon % "icon = 18",
+            "metadata/a/door.ot": 'extends "Metadata/MiscellaneousObjects/AreaTransition"\r\n' + own,
+            far.OBJECTS + "checkpointbase.ot": 'extends "nothing"\r\n' + icon % 'icon = "CheckpointNotActive"' + own,
+            far.OBJECTS + "checkpoints/checkpoint_endgame_boss.ot": 'extends "nothing"\r\n' + own,
+            "metadata/a/loop.ot": 'extends "Metadata/A/Loop2"\r\n', "metadata/a/loop2.ot": 'extends "Metadata/A/Loop"\r\n',
+            "metadata/a/chest.ot": 'extends "nothing"\r\n' + icon % 'icon = "Strongbox"',
+        }
+        self.assertEqual(far.places(objects), {
+            "metadata/miscellaneousobjects/waypoint": "waypoint", "metadata/a/boat": "waypoint", "metadata/a/boat2": "waypoint",
+            "metadata/miscellaneousobjects/areatransition": "exit", "metadata/miscellaneousobjects/checkpointbase": "checkpoint",
+            "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss": "boss"})
+
+    def test_marking_a_room(self):
+        kinds = {"metadata/miscellaneousobjects/waypoint": "waypoint", "metadata/a/door": "exit"}
+        def line(kind, where="10 20 0 1 ", model="a/b.ao", end="\n"):
+            return f'{where}"{model}" "{kind}" 0{end}'
+        def ours(kind, where="10 20 0 1 ", end="\n"):
+            return line(far.KINDS[kind][1], where, far.MODEL, end)
+        door, waypoint, doodad = line("Metadata/A/Door", "-3 7 1 4.5 "), line("Metadata/MiscellaneousObjects/Waypoint"), line("Metadata/Doodad")
+        spot, top, bottom = line(far.SPOT, "5 6 0 "), 'version 36\n2 "next"\nk 1 1 0 0\n', '-1\n25 1 "main_chest"\n-1\n0\n'
+        room = top + door + doodad + waypoint + bottom
+        marked = top + door + doodad + waypoint + ours("exit", "-3 7 1 4.5 ") + ours("waypoint") + bottom
+        self.assertEqual(far.mark(room, kinds), marked)
+        self.assertEqual(far.mark(room.replace("\n", "\r\n"), kinds), marked.replace("\n", "\r\n"))
+        self.assertEqual(far.mark(top + doodad + spot + spot + bottom, kinds, supplies=True), top + doodad + spot + spot + ours("supplies", "5 6 0 ") + bottom)
+        for unknown in (marked,                                         # ours are in it already
+                        top + doodad + bottom,                          # no place in it
+                        top + doodad + spot + bottom,                   # a spot only means supplies in a supply room
+                        room.replace("version 36", "version 35"),
+                        top + waypoint + "0\n" + door + bottom,         # two lists of objects
+                        top + waypoint + "0\n-1\n",                     # the list isn't closed
+                        top + waypoint, "", "version 36"):
+            self.assertIsNone(far.mark(unknown, kinds), unknown)
+
+    def test_many_files_at_once(self):
+        files = {f"metadata/{folder}/{n}.ot": f"{folder}{n}".encode() for folder in ("a", "a/b", "c") for n in range(40)}
+        files.update({"art/x.dds": b"art", "metadata.txt": b"not in the folder"})
+        game = bundles2(files)
+        index = Index(unpack(game["_.index.bin"]))
+        inside = {path for path in files if path.startswith("metadata/")}
+        self.assertEqual(sorted(index.paths("metadata/")), sorted(inside))
+        self.assertEqual(index.paths("art/"), ["art/x.dds"])
+        self.assertEqual(index.paths("nothing/"), [])
+        for paths in (inside, ["art/x.dds", "metadata/gone.ot"]):       # many: one pass. Few: one search each
+            self.assertEqual(index.find_many(paths), {path: index.find(path) for path in paths if path in files})
+            loads = []
+            self.assertEqual(dict(index.read_many(lambda name: loads.append(name) or game[name], paths)), {p: files[p] for p in paths if p in files})
+            self.assertEqual(len(loads), len(set(loads)))
+        content, raw = index.redirect({path: b"new " + files[path] for path in inside}, "Ours/0")
+        again = Index(unpack(pack(raw)))
+        self.assertEqual(dict(again.read_many(lambda name: pack(content) if name == "Ours/0.bundle.bin" else game[name], files)),
+                         {path: b"new " + data if path in inside else data for path, data in files.items()})
 
 
 if __name__ == "__main__":

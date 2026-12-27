@@ -1,4 +1,4 @@
-"""The six features. Each one changes the text of a few game files.
+"""The eight features. Each one changes the text of a few game files. Far icons also add a line to many room files: far.py.
 
 After a game update this is the file to fix. Every edit first checks that the game file still looks the way
 it expects, and raises Problem if not, so a changed file is never edited blindly.
@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from itertools import accumulate
 
+from . import far
 from .bundles import Problem
 
 OTHER_TOOL = "Another tool already changed this. Switch it off there first."
@@ -65,6 +66,11 @@ def life_bars(text):
         raise Problem(OTHER_TOOL)
     return insert(text, "\titem_drop_slots = 1\r\n", "\tbase_maximum_life = 1\r\n\tbase_maximum_energy_shield = 1\r\n",
                   after=True, ours="base_maximum_life = 1")
+
+
+# Content icons. These objects have an icon that the game only shows once you have explored their spot. This marks the
+# spot as explored as soon as your game knows about the object, the way the game does it for its own checkpoints.
+REVEAL = "\t\t\tDelay( 0.1, { RevealMinimapInRadius( 20 ); } );"
 
 
 def atlas_fog(text):
@@ -131,19 +137,43 @@ client
 }""")
 
 
-def client_script(text, script):
-    """Add a script at the end of an object's client part, or in a new one if it has none."""
-    if "MinimapIcon" in text or "SpawnObject" in text:
+def touched(text):
+    """A checkpoint's far icon goes at the moment the checkpoint gets its own icon."""
+    if any(word in text for word in far.OURS):
         raise Problem(OTHER_TOOL)
-    text, script = text.rstrip(), script.strip("\n").replace("\n", "\r\n")
-    parts = re.split(r"^client\s*{", text, flags=re.M)
+    if far.TOUCHED not in text:
+        raise Problem(MOVED)
+    return text.replace(far.TOUCHED, f"{far.TOUCHED} {far.GONE}")
+
+
+APPEARS = re.compile(r"^[ \t]*on_construction_complete\s*=\s*{", re.M)
+COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+
+
+def client_script(text, script="", others=("MinimapIcon", "SpawnObject"), start=""):
+    """Add a script at the end of an object's client part, or in a new one if it has none. `others` are words that are
+    only in the file when a tool has already changed it. `start` is code for the moment the object appears. An object
+    has one handler for that, so the code goes into the one that is there, or else into a new one."""
+    if any(word in text for word in others):
+        raise Problem(OTHER_TOOL)
+    text, script, start = text.rstrip(), script.strip("\n").replace("\n", "\r\n"), start.strip("\n").replace("\n", "\r\n")
+    parts = re.split(r"^(client\s*{)", text, flags=re.M)        # what comes before, the start of the client part, the part
+    code = COMMENT.sub("", parts[-1])                          # the game leaves old handlers behind in comments
+    if start and len(parts) == 3 and "on_construction_complete" in code:
+        if not len(APPEARS.findall(parts[2])) == len(APPEARS.findall(code)) == code.count("on_construction_complete"):
+            raise Problem(MOVED)
+        parts[2] = APPEARS.sub(lambda handler: f"{handler[0]}\r\n{start}", parts[2])
+        text = "".join(parts)
+    elif start:
+        script = "\r\n\r\n".join(filter(None, (
+            f"\tBaseEvents\r\n\t{{\r\n\t\ton_construction_complete =\r\n\t\t{{\r\n{start}\r\n\t\t}}\r\n\t}}", script)))
     if len(parts) == 1 and 'extends "nothing"' in text:
         return f"{text}\r\n\r\nclient\r\n{{\r\n{script}\r\n}}\r\n"
     # The client part has to come last: the bracket that closes it is the last character of the file.
     depths = list(accumulate((1 if bracket == "{" else -1 for bracket in re.findall("[{}]", parts[-1])), initial=1))
-    if len(parts) != 2 or not text.endswith("}") or depths[-1] != 0 or 0 in depths[:-1]:
+    if len(parts) != 3 or not text.endswith("}") or depths[-1] != 0 or 0 in depths[:-1]:
         raise Problem(MOVED)
-    return f"{text[:-1]}\r\n{script}\r\n}}\r\n"
+    return f"{text[:-1]}\r\n{script}\r\n}}\r\n" if script else f"{text}\r\n"
 
 
 # Elite monsters. Your character carries two invisible trackers, one for rare and one for unique monsters. They use the
@@ -165,18 +195,21 @@ TRACKER_SCRIPT = """
 		on_enemy_entered_range =
 		{
 			local enemy = target;
-			IfExists( enemy.mapreveal_skip, {}, ()
+			IfExists( enemy.mapreveal_monster, ()
 			{
-				IfExists( enemy.mapreveal_icon, ()
+				IfExists( enemy.mapreveal_skip, {}, ()
 				{
-					enemy.mapreveal_icon.SetLocation( enemy.GetLocation(), 1 );
-				}, ()
-				{
-					enemy.mapreveal_icon = SpawnObject( '%s' );
-					enemy.mapreveal_icon.SetLocation( enemy.GetLocation(), 1 );
+					IfExists( enemy.mapreveal_icon, ()
+					{
+						enemy.mapreveal_icon.SetLocation( enemy.GetLocation(), 1 );
+					}, ()
+					{
+						enemy.mapreveal_icon = SpawnObject( '%s' );
+						enemy.mapreveal_icon.SetLocation( enemy.GetLocation(), 1 );
+					} );
+					enemy.mapreveal_icon.SetMinimapIcon( %s );
+					enemy.mapreveal_icon.ShowMinimapIcon();
 				} );
-				enemy.mapreveal_icon.SetMinimapIcon( %s );
-				enemy.mapreveal_icon.ShowMinimapIcon();
 			} );
 		}
 		on_enemy_exited_range =
@@ -234,12 +267,14 @@ CHARACTER_SCRIPT = """
 """ % (TRACKER, TRACKER)
 
 # Moves the icon along with its monster and removes it when the monster dies. Skipped are minions, and monsters to which
-# the game gives an icon of its own. INTERVAL is the time between two moves, in seconds.
+# the game gives an icon of its own. Only what runs this script is marked, because walls that players make also count as
+# enemies. INTERVAL is the time between two moves, in seconds.
 MONSTER_SCRIPT = """
 	BaseEvents
 	{
 		on_construction_complete =
 		{
+			this.mapreveal_monster = 1;
 			IfExists( this.owner, () { this.mapreveal_skip = 1; } );
 			IfStat( monster_minimap_icon, 0, {}, { this.mapreveal_skip = 1; } );
 		}
@@ -320,6 +355,7 @@ class Feature:
     files: dict          # path -> (encoding, edit function). With a setting, the function also gets its value.
     needs: dict = field(default_factory=dict)       # path -> what must be in that file. These files aren't changed.
     setting: Setting | None = None
+    search: object = None       # (index, load) -> {path: new bytes}: files that first have to be found. Only when applying.
 
     def fit(self, value):
         return self.setting.fit(value) if self.setting else None
@@ -356,4 +392,16 @@ FEATURES = [
     Feature("life", "Life bars", "Keeps a life bar over every monster and minion, not just hurt ones. "
                                  "Turn life bars on in the game's options.",
             {"metadata/monsters/monster.ot": ("utf-16", life_bars)}),
+    Feature("content", "Content icons", "Shows strongboxes, shrines, essences and supplies on the minimap before you reach them.",
+            {f"metadata/{name}.ot": ("utf-16", partial(client_script, start=REVEAL, others=("RevealMinimapInRadius",))) for name in (
+                "chests/strongboxes/strongbox", "chests/strongboxes/gemstrongbox", "chests/conquerors/supplieschestbase",
+                "shrines/shrine", "miscellaneousobjects/monolith", "miscellaneousobjects/monolith_landmark")}),
+    Feature("far", "Far icons", "Shows boss rooms, exits, waypoints, checkpoints and supplies on the minimap from the start.",
+            {"metadata/characters/character.ot": ("utf-16", partial(client_script, start=far.CHARACTER, others=far.OURS)),
+             **{f"{carrier}.ot".lower(): ("utf-16", partial(replace_object, expected=[original], new=far.CARRIER % icon))
+                for icon, carrier, original, _ in far.KINDS.values()},
+             **{path: ("utf-16", partial(client_script, start=far.ARRIVED, others=far.OURS)) for path in far.ARRIVING},
+             **{path: ("utf-16", touched) for path in far.CHECKPOINTS}},
+            needs={f"{far.MARKER}.ot".lower(): ["MinimapIcon\r\n{".encode("utf-16-le")], far.MODEL.lower(): []},
+            search=far.rooms),
 ]

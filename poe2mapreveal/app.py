@@ -176,7 +176,7 @@ def main():
                        "Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and start the app again.")
     # WebView2 contacts Microsoft when it starts. Without name lookups it stays offline, like the rest of the app.
     os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = '--host-resolver-rules="MAP * ~NOTFOUND"'
-    window = api._window = webview.create_window(TITLE, UI.as_uri(), js_api=api, width=940, height=720, min_size=(860, 680),
+    window = api._window = webview.create_window(TITLE, UI.as_uri(), js_api=api, width=940, height=720, min_size=(880, 680),
                                                  background_color="#0f1a20")
     window.events.shown += lambda: colour_title_bar(window)
     window.events.closing += lambda: not api._lock.locked()         # never close in the middle of a change

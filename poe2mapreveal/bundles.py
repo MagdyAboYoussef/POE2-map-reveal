@@ -86,13 +86,60 @@ class Index:
             self._contents[path] = unpack(load(f"{self.names[bundle]}.bundle.bin"), offset, size)
         return self._contents[path]
 
+    def paths(self, start):
+        """Every file in the folder `start`, like "metadata/", and in the folders inside it. The index lists its five
+        million files folder by folder, so a folder whose first file is somewhere else is skipped as a whole."""
+        start, pos = start.encode(), self.files_end
+        count = struct.unpack_from("<I", self.raw, pos)[0]
+        names, out = unpack(self.raw[pos + 4 + 20 * count:]), []
+        for _, at, size, _ in struct.iter_unpack("<QIII", memoryview(self.raw)[pos + 4:pos + 4 + 20 * count]):
+            end, bases, building = at + size, [], False
+            while at <= end - 4:
+                number = struct.unpack_from("<I", names, at)[0]
+                at += 4
+                if not number:                          # a zero switches between "beginnings of names" and "names"
+                    building = not building
+                    if building:
+                        bases = []
+                    continue
+                stop = names.index(b"\0", at)
+                name, at = names[at:stop], stop + 1
+                if number <= len(bases):
+                    name = bases[number - 1] + name
+                if building:
+                    bases.append(name)
+                elif name.startswith(start):
+                    out.append(name.decode())
+                else:
+                    break
+        return out
+
+    def find_many(self, paths):
+        """{path: what find gives}, for the ones that exist. Many paths take one pass over the records, not one each."""
+        if len(paths) < 50:
+            return {path: found for path in paths if (found := self.find(path))}
+        wanted = {path_hash(path): path for path in paths}
+        return {wanted[key]: (self.files + 20 * i, *where)
+                for i, (key, *where) in enumerate(struct.iter_unpack("<QIII", memoryview(self.raw)[self.files:self.files_end]))
+                if key in wanted}
+
+    def read_many(self, load, paths):
+        """(path, content) of each file that exists. Every bundle is loaded and unpacked once."""
+        bundles = {}
+        for path, (_, bundle, offset, size) in self.find_many(paths).items():
+            bundles.setdefault(bundle, []).append((path, offset, size))
+        for bundle, files in bundles.items():
+            content = unpack(load(f"{self.names[bundle]}.bundle.bin"))
+            for path, offset, size in files:
+                yield path, content[offset:offset + size]
+
     def redirect(self, files, bundle_name):
         """Point the given files at one new bundle. Returns (bundle content, new index), both unpacked."""
-        raw, content = bytearray(self.raw), b""
+        raw, found, offset = bytearray(self.raw), self.find_many(files), 0
         for path, data in files.items():
-            struct.pack_into("<III", raw, self.find(path)[0] + 8, len(self.names), len(content), len(data))
-            content += data
+            struct.pack_into("<III", raw, found[path][0] + 8, len(self.names), offset, len(data))
+            offset += len(data)
         name = bundle_name.encode()
-        raw[self.names_end:self.names_end] = struct.pack("<I", len(name)) + name + struct.pack("<I", len(content))
+        raw[self.names_end:self.names_end] = struct.pack("<I", len(name)) + name + struct.pack("<I", offset)
         struct.pack_into("<I", raw, 0, len(self.names) + 1)
-        return content, bytes(raw)
+        return b"".join(files.values()), bytes(raw)

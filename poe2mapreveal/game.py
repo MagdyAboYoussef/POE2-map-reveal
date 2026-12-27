@@ -216,6 +216,8 @@ class Game:
             try:                                                        # two features can change the same file
                 files.update(feature.build(lambda path: files[path] if path in files else index.read(self._file, path),
                                            on[feature.id]))
+                if feature.search:
+                    files.update(feature.search(index, self._file))
             except Problem as e:
                 raise Problem(f"{feature.title}: {e}")
         name = self._new_name()
@@ -224,8 +226,9 @@ class Game:
 
         step(3, 5, "Checking the result")
         again, stored = Index(unpack(new_index)), unpack(bundle)
+        found = again.find_many(files)
         for path, data in files.items():
-            _, number, offset, size = again.find(path)
+            _, number, offset, size = found.get(path) or (0, 0, 0, 0)          # a file that isn't found fails below
             if again.names[number] != name or stored[offset:offset + size] != data:
                 raise Problem("The self-check failed, so nothing was changed.")
         self._write(name, bundle, new_index, on, step)

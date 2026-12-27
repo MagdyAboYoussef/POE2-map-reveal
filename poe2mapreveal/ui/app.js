@@ -9,8 +9,11 @@ const ICONS = {
   zoom: "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5M4 4l5.500 5.500M20 4l-5.500 5.500M4 20l5.500-5.500M20 20l-5.500-5.500",
   elite: "M12 3a8 8 0 0 0-8 8c0 2.500 1.100 4.500 3 5.800V20a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3.200c1.900-1.300 3-3.300 3-5.800a8 8 0 0 0-8-8ZM9 10.300a1.400 1.400 0 1 0 0 2.800 1.400 1.400 0 0 0 0-2.800ZM15 10.300a1.400 1.400 0 1 0 0 2.800 1.400 1.400 0 0 0 0-2.800ZM10.300 21v-2.500M13.700 21v-2.500",
   life: "M12 20.500s-8-4.700-8-10.400A4.400 4.400 0 0 1 12 7.600a4.400 4.400 0 0 1 8 2.500c0 5.700-8 10.400-8 10.400ZM7.500 12.500h2.300l1.300-2.300 1.800 4.200 1.300-1.900h2.300",
+  content: "M4 10a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v9H4v-9ZM4 12.5h6M14 12.5h6M10 10.5h4v4h-4v-4Z",
+  far: "M12 21s-6.500-5.600-6.500-10.500a6.500 6.500 0 0 1 13 0C18.500 15.400 12 21 12 21ZM12 8.200a2.300 2.300 0 1 0 0 4.600 2.300 2.300 0 0 0 0-4.600Z",
 };
 const SHOW = { map: v => `${Math.round(v * 100)}% brightness`, zoom: v => `${v.toFixed(1)}× distance`, elite: v => `${v} updates/s` };
+const BEST = { map: "12%", zoom: "2.4×", elite: "15/s" };          // the line under each slider
 let api, features = [], chosen = new Set(), values = {}, status = { on: [], values: {}, problems: {} }, folder = "", busy = true, checked = false, notice = null;
 
 const tile = id => document.querySelector(`.tile[data-id="${id}"]`);
@@ -49,7 +52,9 @@ function slider({ id, title, setting }) {
   Object.assign(input, { type: "range", min: setting.low, max: setting.high, step: setting.step });
   input.setAttribute("aria-label", `${title}: ${setting.label}`);
   input.oninput = () => { values[id] = input.valueAsNumber; notice = null; refresh(); };
-  box.append(input, document.createElement("output"));
+  const best = document.createElement("small");
+  best.textContent = `Recommended: ${BEST[id]}`;
+  box.append(input, document.createElement("output"), best);
   return box;
 }
 
@@ -140,13 +145,15 @@ const query = new URLSearchParams(location.search);
 const demo = {
   on: {}, wait: ms => new Promise(r => setTimeout(r, ms)),
   async start() {
-    return { folder: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2", chosen: (query.get("chosen") ?? "map,atlas,delirium,zoom,elite,life").split(","), values: { map: .18, zoom: 2.4, elite: 20 }, features: [
+    return { folder: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2", chosen: (query.get("chosen") ?? "map,atlas,delirium,zoom,elite,life,content,far").split(","), values: { map: .18, zoom: 2.4, elite: 20 }, features: [
       { id: "map", title: "Map reveal", description: "Shows the whole zone on your minimap from the start.", setting: { label: "Brightness", low: 0.05, high: 1, step: 0.01 } },
       { id: "atlas", title: "Map device reveal", description: "Clears the fog over the Atlas. Places the server hasn't sent you stay empty." },
       { id: "delirium", title: "Delirium reveal", description: "Removes the grey fog and the falling ash during Delirium." },
       { id: "zoom", title: "Zoom out", description: "Moves the camera further away from your character.", setting: { label: "Distance", low: 1.1, high: 3, step: 0.1 } },
       { id: "elite", title: "Elite monsters", description: "Shows nearby rare (yellow) and unique (red) monsters on the minimap.", setting: { label: "Refresh rate", low: 5, high: 30, step: 5 } },
-      { id: "life", title: "Life bars", description: "Keeps a life bar over every monster and minion, not just hurt ones. Turn life bars on in the game's options." }] };
+      { id: "life", title: "Life bars", description: "Keeps a life bar over every monster and minion, not just hurt ones. Turn life bars on in the game's options." },
+      { id: "content", title: "Content icons", description: "Shows strongboxes, shrines, essences and supplies on the minimap before you reach them." },
+      { id: "far", title: "Far icons", description: "Shows boss rooms, exits, waypoints, checkpoints and supplies on the minimap from the start." }] };
   },
   async check() { return { status: { on: Object.keys(this.on), values: this.on, problems: query.has("blocked") ? { map: "Another tool already changed this. Switch it off there first." } : {} } }; },
   async apply(choices) { for (const [i, s] of ["Reading the index", "Changing the files", "Checking the result", "Saving a backup", "Writing to the game"].entries()) { onStep(i + 1, 5, s); await this.wait(450); } this.on = choices; return this.check(); },
